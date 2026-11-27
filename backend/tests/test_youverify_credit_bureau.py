@@ -224,7 +224,80 @@ def test_live_youverify_http_normalization_and_403_handling(db_session: Session)
             assert body["bureau_report"]["bureau_provider"] == "CRC Credit Bureau (via Youverify)"
             assert body["bureau_report"]["score"] == 742
 
-        # 2. Mock live Youverify HTTP 403 (merchant account hasn't enabled Credit Report yet)
+            # Assert strict Youverify payload compliance (enquiryReason present, metadata absent)
+            posted_call = mock_client_cls.return_value.__enter__.return_value.post.call_args
+            assert posted_call is not None
+            posted_payload = posted_call.kwargs["json"]
+            assert "metadata" not in posted_payload, "metadata is forbidden by Youverify schema"
+            assert posted_payload.get("enquiryReason") == "borrower_existing_credit"
+            assert posted_payload.get("isSubjectConsent") is True
+            assert posted_payload.get("id") == cust.bvn
+
+        # 2. Mock live Youverify standard v2 response (data.creditSummary, data.creditContracts, data.consumerProfile)
+        mock_v2_standard_res = MagicMock()
+        mock_v2_standard_res.status_code = 200
+        mock_v2_standard_res.content = b"{}"
+        mock_v2_standard_res.json.return_value = {
+            "success": True,
+            "statusCode": 200,
+            "message": "Credit report retrieved successfully",
+            "data": {
+                "consumerProfile": {
+                    "firstName": "Babatunde",
+                    "middleName": "Leo",
+                    "lastName": "Akinboni",
+                    "dateOfBirth": "1984-07-22",
+                    "bvn": cust.bvn
+                },
+                "creditSummary": {
+                    "creditScore": 680,
+                    "totalActiveCredit": 2,
+                    "totalOutstandingBalance": 4_500_000.0,
+                    "totalOverdueBalance": 0.0,
+                    "performingLoansCount": 2,
+                    "nonPerformingLoansCount": 0
+                },
+                "creditContracts": [
+                    {
+                        "institutionName": "First City Monument Bank (FCMB)",
+                        "accountType": "Commercial Working Capital",
+                        "dateOpened": "2024-01-10",
+                        "originalAmount": 5_000_000.0,
+                        "currentBalance": 2_500_000.0,
+                        "status": "Performing",
+                        "installmentAmount": 280_000.0,
+                        "overdueAmount": 0.0,
+                        "daysOverdue": 0
+                    }
+                ],
+                "inquiries": [
+                    {
+                        "enquiryDate": "2026-11-20",
+                        "enquiringInstitution": "Opticom Finance Limited",
+                        "enquiryReason": "borrower_existing_credit"
+                    }
+                ]
+            }
+        }
+
+        with patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
+             patch("app.integrations.youverify_adapter.settings.YOUVERIFY_API_KEY", "live_test_key"), \
+             patch("app.integrations.youverify_adapter.httpx.Client") as mock_client_cls:
+            mock_client_cls.return_value.__enter__.return_value.post.return_value = mock_v2_standard_res
+            res_v2 = client.post(
+                f"/api/v1/cases/{case.id}/credit-bureau/pull",
+                json={"consent_confirmed": True, "force_refresh": True}
+            )
+            assert res_v2.status_code == 200
+            body_v2 = res_v2.json()
+            assert body_v2["status"] == "PASSED"
+            assert body_v2["bureau_report"]["score"] == 680
+            assert body_v2["bureau_report"]["summary"]["total_outstanding_balance"] == 4_500_000.0
+            assert len(body_v2["bureau_report"]["accounts"]) == 1
+            assert body_v2["bureau_report"]["accounts"][0]["institution"] == "First City Monument Bank (FCMB)"
+            assert body_v2["bureau_report"]["subject"]["name"] == "Babatunde Leo Akinboni"
+
+        # 3. Mock live Youverify HTTP 403 (merchant account hasn't enabled Credit Report yet)
         mock_403_res = MagicMock()
         mock_403_res.status_code = 403
         mock_403_res.content = b"{}"

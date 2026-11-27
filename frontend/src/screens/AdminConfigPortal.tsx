@@ -1730,6 +1730,19 @@ export const AdminConfigPortal: React.FC = () => {
                 />
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Flags active arrears / NPL past threshold</span>
               </div>
+
+              <div className="form-group">
+                <label className="form-label" style={{ fontWeight: 600 }}>Enquiry Reason (Youverify API)</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                  placeholder="borrower_existing_credit"
+                  value={bureauForm.enquiry_reason || 'borrower_existing_credit'}
+                  onChange={(e) => setBureauForm({ ...bureauForm, enquiry_reason: e.target.value })}
+                />
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Mandatory Youverify parameter (e.g. borrower_existing_credit)</span>
+              </div>
             </div>
 
             <div style={{ marginBottom: '1rem' }}>

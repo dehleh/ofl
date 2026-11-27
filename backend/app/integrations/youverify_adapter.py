@@ -692,23 +692,44 @@ class YouverifyAdapter:
         """
         Normalizes Youverify v2 /v2/api/identity/credit-report/ng/individual JSON responses
         into Opticom's canonical CRC Credit Bureau structure.
+        Handles both Youverify standard v2 envelope (data.creditSummary, data.creditContracts, data.consumerProfile)
+        and canonical nested/sandbox formats.
         """
         data = raw_payload.get("data") or raw_payload
-        cb = data.get("creditBureau") or data.get("credit_bureau") or data
+        cb = data.get("creditBureau") or data.get("credit_bureau") or data.get("creditSummary") or data
         score_details = cb.get("scoreDetails") or cb.get("score_details") or {}
         raw_score = score_details.get("score") if isinstance(score_details, dict) else None
         if raw_score is None:
-            raw_score = cb.get("score") or cb.get("creditScore")
+            raw_score = (
+                cb.get("score")
+                or cb.get("creditScore")
+                or (data.get("creditSummary") or {}).get("creditScore")
+                or (data.get("creditSummary") or {}).get("score")
+                or data.get("creditScore")
+            )
         score = int(raw_score) if raw_score is not None else None
 
-        raw_summary = cb.get("summary") or {}
-        raw_accounts = cb.get("accounts") or cb.get("creditAccounts") or cb.get("tradelines") or []
+        raw_summary = cb.get("summary") or data.get("creditSummary") or cb
+        raw_accounts = (
+            cb.get("accounts")
+            or cb.get("creditAccounts")
+            or data.get("creditContracts")
+            or data.get("accounts")
+            or cb.get("tradelines")
+            or []
+        )
 
         accounts = []
         est_monthly_debt = 0.0
         max_dpd = 0
-        total_overdue = float(raw_summary.get("totalOverdueBalance", raw_summary.get("total_overdue_balance", 0.0)) or 0.0)
-        total_outstanding = float(raw_summary.get("totalOutstandingBalance", raw_summary.get("total_outstanding_balance", 0.0)) or 0.0)
+        total_overdue = float(
+            raw_summary.get("totalOverdueBalance",
+            raw_summary.get("total_overdue_balance", 0.0)) or 0.0
+        )
+        total_outstanding = float(
+            raw_summary.get("totalOutstandingBalance",
+            raw_summary.get("total_outstanding_balance", 0.0)) or 0.0
+        )
 
         for acc in raw_accounts:
             bal = float(acc.get("currentBalance", acc.get("outstandingBalance", acc.get("outstanding_balance", 0.0))) or 0.0)
@@ -723,7 +744,7 @@ class YouverifyAdapter:
                 est_monthly_debt += pmt
             max_dpd = max(max_dpd, dpd)
             accounts.append({
-                "institution": acc.get("institution") or acc.get("subscriberName") or "Nigerian Financial Institution",
+                "institution": acc.get("institutionName") or acc.get("institution") or acc.get("subscriberName") or "Nigerian Financial Institution",
                 "facility_type": acc.get("accountType") or acc.get("facilityType") or acc.get("facility_type") or "Commercial / Consumer Credit",
                 "loan_amount": round(orig, 2),
                 "effective_date": acc.get("dateOpened") or acc.get("effective_date") or "N/A",
@@ -740,13 +761,36 @@ class YouverifyAdapter:
         if total_overdue == 0.0 and accounts:
             total_overdue = round(sum(a["overdue_balance"] for a in accounts), 2)
 
-        active_count = int(raw_summary.get("totalActiveAccounts", len([a for a in accounts if a["outstanding_balance"] > 0 or "active" in a["status"].lower() or "performing" in a["status"].lower()])))
-        closed_count = int(raw_summary.get("totalClosedAccounts", len([a for a in accounts if a["outstanding_balance"] == 0])))
-        enquiries = cb.get("enquiries") or cb.get("inquiries") or []
+        active_raw = (
+            raw_summary.get("totalActiveAccounts")
+            or raw_summary.get("totalActiveCredit")
+            or raw_summary.get("performingLoansCount")
+        )
+        if active_raw is not None:
+            active_count = int(active_raw)
+        else:
+            active_count = len([a for a in accounts if a["outstanding_balance"] > 0 or "active" in a["status"].lower() or "performing" in a["status"].lower()])
+
+        closed_raw = raw_summary.get("totalClosedAccounts")
+        if closed_raw is not None:
+            closed_count = int(closed_raw)
+        else:
+            closed_count = len([a for a in accounts if a["outstanding_balance"] == 0])
+        enquiries = data.get("inquiries") or cb.get("enquiries") or cb.get("inquiries") or []
 
         provider_name = str(cb.get("provider") or "CRC Credit Bureau (via Youverify)")
         if provider_name.lower() == "crc":
             provider_name = "CRC Credit Bureau (via Youverify)"
+
+        prof = data.get("consumerProfile") or {}
+        prof_name = f"{prof.get('firstName', '')} {prof.get('middleName', '')} {prof.get('lastName', '')}".strip()
+        consumer_name = (
+            prof_name
+            or (data.get("subject") or {}).get("consumerName")
+            or subject_name
+            or "Verified Obligor"
+        )
+        dob = prof.get("dateOfBirth") or (data.get("subject") or {}).get("dateOfBirth")
 
         return {
             "mode": "LIVE_YOUVERIFY_BUREAU",
@@ -754,9 +798,9 @@ class YouverifyAdapter:
             "report_reference": cb.get("reportReference") or data.get("searchId") or f"YV-CRC-{generate_uuid()[:8].upper()}",
             "report_date": cb.get("reportDate") or utc_now().isoformat(),
             "subject": {
-                "name": (data.get("subject") or {}).get("consumerName") or subject_name or "Verified Obligor",
+                "name": consumer_name,
                 "bvn": bvn,
-                "dob": (data.get("subject") or {}).get("dateOfBirth")
+                "dob": dob
             },
             "score": score,
             "score_band": score_details.get("scoreBand") or cls._bureau_score_band(score),
@@ -912,7 +956,8 @@ class YouverifyAdapter:
         subject_name: Optional[str],
         case_number: str,
         sandbox_mode: bool,
-        base_url: str
+        base_url: str,
+        enquiry_reason: str = "borrower_existing_credit"
     ) -> Tuple[str, Dict[str, Any]]:
         clean_bvn = (bvn or "").strip()
         if not clean_bvn or len(clean_bvn) not in (10, 11) or not clean_bvn.isdigit():
@@ -939,11 +984,10 @@ class YouverifyAdapter:
         payload = {
             "id": clean_bvn,
             "isSubjectConsent": True,
-            "metadata": {
-                "caseNumber": case_number,
-                "purpose": "CREDIT_UNDERWRITING",
-                "preferredBureau": "crc"
-            }
+            "consumerName": subject_name or "",
+            "accountNumber": "",
+            "dateOfBirth": "",
+            "enquiryReason": (enquiry_reason or "borrower_existing_credit").strip()
         }
         try:
             with httpx.Client(timeout=25.0) as client:
@@ -1056,12 +1100,15 @@ class YouverifyAdapter:
         target_guarantor_bvn = (guarantor_bvn or raw.get("guarantor_bvn") or "").strip()
         target_guarantor_name = raw.get("guarantor_name") or "Facility Guarantor"
 
+        enquiry_reason = str(bureau_cfg.get("enquiry_reason") or "borrower_existing_credit").strip()
+
         outcome, report = cls._fetch_single_subject_bureau(
             bvn=target_bvn,
             subject_name=target_name,
             case_number=credit_case.case_number,
             sandbox_mode=sandbox_mode,
-            base_url=settings.YOUVERIFY_BASE_URL
+            base_url=settings.YOUVERIFY_BASE_URL,
+            enquiry_reason=enquiry_reason
         )
 
         provider_ref = f"YV-CRC-{utc_now().strftime('%Y%m%d%H%M%S')}-{generate_uuid()[:6].upper()}"
@@ -1105,7 +1152,8 @@ class YouverifyAdapter:
                 subject_name=target_guarantor_name,
                 case_number=credit_case.case_number,
                 sandbox_mode=guarantor_sandbox,
-                base_url=settings.YOUVERIFY_BASE_URL
+                base_url=settings.YOUVERIFY_BASE_URL,
+                enquiry_reason=enquiry_reason
             )
             if g_outcome in ("OK", "NO_HIT"):
                 guarantor_summary = {

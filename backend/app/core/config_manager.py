@@ -177,6 +177,7 @@ DEFAULT_CONFIGS: Dict[str, Dict[str, Any]] = {
             "provider": "YOUVERIFY_BUREAU",  # YOUVERIFY_BUREAU | DIRECT_CRC_LIVECONNECT
             "sandbox_mode": getattr(settings, "MOCK_YOUVERIFY_SANDBOX", False),
             "preferred_bureau": "crc",
+            "enquiry_reason": "borrower_existing_credit",
             "min_acceptable_score": 600,  # CRC FICO 300-850 range
             "max_delinquency_days_allowed": 30,
             "auto_pull_guarantor": True,
