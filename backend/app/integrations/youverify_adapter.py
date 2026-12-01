@@ -1023,15 +1023,16 @@ class YouverifyAdapter:
                         "accounts": [],
                         "enquiries": []
                     }
-                if res.status_code in (401, 403):
+                err_msg = str(body.get("message") or "")
+                if res.status_code in (401, 403) or "PERMISSION_DENIED" in err_msg.upper() or "addons" in err_msg.lower():
                     return "PERMISSION_REQUIRED", {
-                        "error": body.get("message") or "Credit Report endpoint not yet enabled on Youverify merchant account.",
-                        "action_required": "Enable 'Credit Report / Credit Bureau' API permission on Youverify Dashboard & verify wallet balance, or enable Sandbox Mode in Platform Admin.",
+                        "error": err_msg or "Credit Report endpoint not yet enabled on Youverify merchant account.",
+                        "action_required": "Action Required on Youverify Dashboard: Activate the 'Nigerian Consumer Credit Report (KYC)' add-on and confirm wallet funding, OR switch CRC Credit Bureau Execution Mode to 'Deterministic UAT Sandbox Simulator' in Platform Administration -> Credit Limits & Policy.",
                         "status_code": res.status_code,
                         "retryable": True
                     }
                 return "FAILED", {
-                    "error": body.get("message") or f"Youverify Credit Bureau returned HTTP {res.status_code}.",
+                    "error": err_msg or f"Youverify Credit Bureau returned HTTP {res.status_code}.",
                     "status_code": res.status_code,
                     "retryable": res.status_code >= 500
                 }

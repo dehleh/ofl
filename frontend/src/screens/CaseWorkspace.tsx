@@ -872,7 +872,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                 </button>
               </div>
 
-              {kyc_checks.length === 0 ? (
+              {kyc_checks.filter((k: any) => k.provider !== 'YOUVERIFY_CRC_BUREAU').length === 0 ? (
                 <div style={{
                   padding: '1.25rem',
                   background: 'var(--bg-dark)',
@@ -889,7 +889,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                  {kyc_checks.map((k: any) => (
+                  {kyc_checks.filter((k: any) => k.provider !== 'YOUVERIFY_CRC_BUREAU').map((k: any) => (
                     <div key={k.id} style={{
                       padding: '0.85rem',
                       background: 'var(--bg-surface)',
