@@ -682,6 +682,34 @@ class YouverifyAdapter:
             return "FAIR"
         return "SUBPRIME"
 
+    @staticmethod
+    def _safe_float(val: Any, default: float = 0.0) -> float:
+        if val is None or isinstance(val, bool):
+            return default
+        if isinstance(val, (int, float)):
+            return float(val)
+        cleaned = str(val).replace(",", "").replace("₦", "").replace("NGN", "").strip()
+        if not cleaned:
+            return default
+        try:
+            return float(cleaned)
+        except ValueError:
+            return default
+
+    @staticmethod
+    def _safe_int(val: Any, default: Optional[int] = 0) -> Optional[int]:
+        if val is None or isinstance(val, bool):
+            return default
+        if isinstance(val, (int, float)):
+            return int(val)
+        cleaned = str(val).replace(",", "").strip()
+        if not cleaned:
+            return default
+        try:
+            return int(float(cleaned))
+        except ValueError:
+            return default
+
     @classmethod
     def _normalize_youverify_bureau_response(
         cls,
@@ -703,17 +731,20 @@ class YouverifyAdapter:
             raw_score = (
                 cb.get("score")
                 or cb.get("creditScore")
+                or cb.get("ficoScore")
                 or (data.get("creditSummary") or {}).get("creditScore")
                 or (data.get("creditSummary") or {}).get("score")
                 or data.get("creditScore")
+                or data.get("score")
             )
-        score = int(raw_score) if raw_score is not None else None
+        score = cls._safe_int(raw_score, default=None)
 
         raw_summary = cb.get("summary") or data.get("creditSummary") or cb
         raw_accounts = (
             cb.get("accounts")
             or cb.get("creditAccounts")
             or data.get("creditContracts")
+            or data.get("creditAccounts")
             or data.get("accounts")
             or cb.get("tradelines")
             or []
@@ -722,22 +753,29 @@ class YouverifyAdapter:
         accounts = []
         est_monthly_debt = 0.0
         max_dpd = 0
-        total_overdue = float(
-            raw_summary.get("totalOverdueBalance",
-            raw_summary.get("total_overdue_balance", 0.0)) or 0.0
+        total_overdue = cls._safe_float(
+            raw_summary.get("totalOverdueBalance")
+            or raw_summary.get("totalAmountInArrear")
+            or raw_summary.get("total_overdue_balance")
         )
-        total_outstanding = float(
-            raw_summary.get("totalOutstandingBalance",
-            raw_summary.get("total_outstanding_balance", 0.0)) or 0.0
+        total_outstanding = cls._safe_float(
+            raw_summary.get("totalOutstandingBalance")
+            or raw_summary.get("total_outstanding_balance")
         )
 
         for acc in raw_accounts:
-            bal = float(acc.get("currentBalance", acc.get("outstandingBalance", acc.get("outstanding_balance", 0.0))) or 0.0)
-            orig = float(acc.get("originalAmount", acc.get("loanAmount", acc.get("loan_amount", 0.0))) or 0.0)
-            pmt = float(acc.get("installmentAmount", acc.get("monthlyInstallment", acc.get("repayment_amount", 0.0))) or 0.0)
-            dpd = int(acc.get("daysOverdue", acc.get("daysInArrears", acc.get("days_overdue", 0))) or 0)
-            overdue_amt = float(acc.get("overdueAmount", acc.get("arrearsBalance", 0.0)) or 0.0)
-            status_val = str(acc.get("status", acc.get("accountStatus", "Performing")))
+            bal = cls._safe_float(acc.get("currentBalance") or acc.get("outstandingBalance") or acc.get("outstanding_balance"))
+            orig = cls._safe_float(acc.get("originalAmount") or acc.get("highCredit") or acc.get("loanAmount") or acc.get("loan_amount"))
+            pmt = cls._safe_float(acc.get("installmentAmount") or acc.get("monthlyInstallment") or acc.get("repayment_amount"))
+            dpd = cls._safe_int(acc.get("daysOverdue") or acc.get("daysInArrears") or acc.get("days_overdue"), default=0) or 0
+            overdue_amt = cls._safe_float(acc.get("overdueAmount") or acc.get("amountPastDue") or acc.get("arrearsBalance"))
+            status_val = str(
+                acc.get("status")
+                or acc.get("paymentStatus")
+                or acc.get("performanceStatus")
+                or acc.get("accountStatus")
+                or "Performing"
+            )
             if bal > 0 and pmt == 0.0:
                 pmt = round(bal / 12.0, 2)
             if "performing" in status_val.lower() or "active" in status_val.lower() or bal > 0:
@@ -748,7 +786,7 @@ class YouverifyAdapter:
                 "facility_type": acc.get("accountType") or acc.get("facilityType") or acc.get("facility_type") or "Commercial / Consumer Credit",
                 "loan_amount": round(orig, 2),
                 "effective_date": acc.get("dateOpened") or acc.get("effective_date") or "N/A",
-                "expiry_date": acc.get("maturityDate") or acc.get("expiry_date") or "N/A",
+                "expiry_date": acc.get("maturityDate") or acc.get("dateClosed") or acc.get("expiry_date") or "N/A",
                 "repayment_amount": round(pmt, 2),
                 "outstanding_balance": round(bal, 2),
                 "overdue_balance": round(overdue_amt, 2),
@@ -763,17 +801,21 @@ class YouverifyAdapter:
 
         active_raw = (
             raw_summary.get("totalActiveAccounts")
-            or raw_summary.get("totalActiveCredit")
-            or raw_summary.get("performingLoansCount")
+            if raw_summary.get("totalActiveAccounts") is not None
+            else (
+                raw_summary.get("totalActiveCredit")
+                if raw_summary.get("totalActiveCredit") is not None
+                else raw_summary.get("performingLoansCount")
+            )
         )
         if active_raw is not None:
-            active_count = int(active_raw)
+            active_count = cls._safe_int(active_raw, default=0) or 0
         else:
             active_count = len([a for a in accounts if a["outstanding_balance"] > 0 or "active" in a["status"].lower() or "performing" in a["status"].lower()])
 
         closed_raw = raw_summary.get("totalClosedAccounts")
         if closed_raw is not None:
-            closed_count = int(closed_raw)
+            closed_count = cls._safe_int(closed_raw, default=0) or 0
         else:
             closed_count = len([a for a in accounts if a["outstanding_balance"] == 0])
         enquiries = data.get("inquiries") or cb.get("enquiries") or cb.get("inquiries") or []
@@ -786,11 +828,12 @@ class YouverifyAdapter:
         prof_name = f"{prof.get('firstName', '')} {prof.get('middleName', '')} {prof.get('lastName', '')}".strip()
         consumer_name = (
             prof_name
+            or data.get("consumerName")
             or (data.get("subject") or {}).get("consumerName")
             or subject_name
             or "Verified Obligor"
         )
-        dob = prof.get("dateOfBirth") or (data.get("subject") or {}).get("dateOfBirth")
+        dob = prof.get("dateOfBirth") or data.get("dateOfBirth") or (data.get("subject") or {}).get("dateOfBirth")
 
         return {
             "mode": "LIVE_YOUVERIFY_BUREAU",
@@ -804,7 +847,12 @@ class YouverifyAdapter:
             },
             "score": score,
             "score_band": score_details.get("scoreBand") or cls._bureau_score_band(score),
-            "risk_grading": score_details.get("grading") or ("Low Risk" if (score or 0) >= 650 else "Elevated Risk"),
+            "risk_grading": (
+                score_details.get("grading")
+                or data.get("creditScoreDescription")
+                or cb.get("creditScoreDescription")
+                or ("Low Risk" if (score or 0) >= 650 else "Elevated Risk")
+            ),
             "factors": score_details.get("factors") or [],
             "summary": {
                 "total_active_loans": active_count,

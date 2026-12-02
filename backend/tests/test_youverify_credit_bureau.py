@@ -315,6 +315,45 @@ def test_live_youverify_http_normalization_and_403_handling(db_session: Session)
             body_403 = res_403.json()
             assert body_403["status"] == "PERMISSION_REQUIRED"
             assert "Youverify Dashboard" in body_403["bureau_report"]["action_required"]
+
+        # 4. Mock noisy formatted live strings (highCredit, amountPastDue, totalAmountInArrear, "N/A" score)
+        mock_noisy_res = MagicMock()
+        mock_noisy_res.status_code = 200
+        mock_noisy_res.content = b"{}"
+        mock_noisy_res.json.return_value = {
+            "success": True,
+            "data": {
+                "consumerName": "Noisy String Obligor",
+                "creditScore": "N/A",
+                "creditScoreDescription": "Low Risk",
+                "totalOutstandingBalance": "₦1,250,000.50",
+                "totalAmountInArrear": "0",
+                "accounts": [
+                    {
+                        "institutionName": "Wema Bank Plc",
+                        "highCredit": "2,000,000",
+                        "currentBalance": "1,250,000.50",
+                        "amountPastDue": "0.00",
+                        "paymentStatus": "Performing"
+                    }
+                ]
+            }
+        }
+
+        with patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
+             patch("app.integrations.youverify_adapter.settings.YOUVERIFY_API_KEY", "live_test_key"), \
+             patch("app.integrations.youverify_adapter.httpx.Client") as mock_client_cls:
+            mock_client_cls.return_value.__enter__.return_value.post.return_value = mock_noisy_res
+            res_noisy = client.post(
+                f"/api/v1/cases/{case.id}/credit-bureau/pull",
+                json={"consent_confirmed": True, "force_refresh": True}
+            )
+            assert res_noisy.status_code == 200
+            body_noisy = res_noisy.json()
+            assert body_noisy["bureau_report"]["score"] is None
+            assert body_noisy["bureau_report"]["score_band"] == "NO_HIT"
+            assert body_noisy["bureau_report"]["summary"]["total_outstanding_balance"] == 1_250_000.50
+            assert body_noisy["bureau_report"]["accounts"][0]["loan_amount"] == 2_000_000.0
     finally:
         _cleanup_case(db_session, case.id, app_rec.id, cust.id)
 
