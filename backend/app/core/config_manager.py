@@ -171,14 +171,20 @@ DEFAULT_CONFIGS: Dict[str, Dict[str, Any]] = {
     },
     "CREDIT_BUREAU_CONFIG": {
         "category": "BUREAU",
-        "description": "Credit Bureau Integration (Option B: Youverify Credit Report / CRC LiveConnect) & Cut-Off Policy",
+        "description": "Credit Bureau Integration (CreditRegistry Nigeria AutoCred v8 Primary / Youverify Fallback) & Cut-Off Policy",
         "is_secret": True,
         "value": {
-            "provider": "YOUVERIFY_BUREAU",  # YOUVERIFY_BUREAU | DIRECT_CRC_LIVECONNECT
+            "provider": "CREDIT_REGISTRY",  # CREDIT_REGISTRY | YOUVERIFY_BUREAU | DIRECT_CRC_LIVECONNECT
             "sandbox_mode": getattr(settings, "MOCK_YOUVERIFY_SANDBOX", False),
-            "preferred_bureau": "crc",
+            "preferred_bureau": "creditregistry",
             "enquiry_reason": "borrower_existing_credit",
-            "min_acceptable_score": 600,  # CRC FICO 300-850 range
+            "creditregistry_base_url": getattr(settings, "CREDITREGISTRY_API_URL", "https://api.creditregistry.com/nigeria/AutoCred/Live/v8"),
+            "creditregistry_subscriber_id": getattr(settings, "CREDITREGISTRY_SUBSCRIBER_ID", "735897735897476291"),
+            "creditregistry_email": getattr(settings, "CREDITREGISTRY_EMAIL", "digital@opticomfinance.com"),
+            "creditregistry_password": getattr(settings, "CREDITREGISTRY_PASSWORD", ""),
+            "creditregistry_enquiry_reason": "BusinessCredit",
+            "creditregistry_history_months": 24,
+            "min_acceptable_score": 600,  # CreditRegistry SMARTScore (100-999) / CRC FICO (300-850)
             "max_delinquency_days_allowed": 30,
             "auto_pull_guarantor": True,
             "direct_crc_base_url": "",
@@ -190,7 +196,15 @@ DEFAULT_CONFIGS: Dict[str, Dict[str, Any]] = {
 }
 
 SECRET_MASK = "••••••••••••"
-SECRET_KEYS = {"client_secret", "password", "api_key", "besto_webhook_secret", "youverify_webhook_secret", "direct_crc_secret_key"}
+SECRET_KEYS = {
+    "client_secret",
+    "password",
+    "api_key",
+    "besto_webhook_secret",
+    "youverify_webhook_secret",
+    "direct_crc_secret_key",
+    "creditregistry_password"
+}
 
 class ConfigManager:
     """
@@ -240,6 +254,22 @@ class ConfigManager:
                     val = dict(existing.value)
                     if val.get("helpline") != "0816 181 3538":
                         val["helpline"] = "0816 181 3538"
+                        existing.value = val
+                elif key == "CREDIT_BUREAU_CONFIG" and isinstance(existing.value, dict):
+                    val = dict(existing.value)
+                    changed = False
+                    if "creditregistry_subscriber_id" not in val:
+                        # One-time upgrade of legacy seeded config to Opticom's primary CreditRegistry AutoCred v8 settings
+                        cr_defaults = DEFAULT_CONFIGS["CREDIT_BUREAU_CONFIG"]["value"]
+                        for cr_k, cr_v in cr_defaults.items():
+                            if cr_k not in val or cr_k == "provider":
+                                val[cr_k] = cr_v
+                        val["provider"] = "CREDIT_REGISTRY"
+                        changed = True
+                    elif not val.get("creditregistry_password") and getattr(settings, "CREDITREGISTRY_PASSWORD", ""):
+                        val["creditregistry_password"] = settings.CREDITREGISTRY_PASSWORD
+                        changed = True
+                    if changed:
                         existing.value = val
 
         # Seed initial staff directory & ensure all required governance roles exist idempotently
@@ -431,6 +461,8 @@ class ConfigManager:
         """
         Retrieves unmasked raw configuration value for internal service usage.
         """
+        if key == "CREDIT_BUREAU_CONFIG":
+            cls.seed_defaults_if_needed(db)
         cfg = db.query(SystemConfiguration).filter(SystemConfiguration.key == key).first()
         if cfg and cfg.value:
             return cfg.value

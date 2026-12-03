@@ -183,9 +183,16 @@ export const AdminConfigPortal: React.FC = () => {
     require_hmac_in_dev: false
   });
   const [bureauForm, setBureauForm] = useState<any>({
-    provider: 'YOUVERIFY_BUREAU',
+    provider: 'CREDIT_REGISTRY',
     sandbox_mode: false,
-    preferred_bureau: 'crc',
+    preferred_bureau: 'creditregistry',
+    enquiry_reason: 'borrower_existing_credit',
+    creditregistry_base_url: 'https://api.creditregistry.com/nigeria/AutoCred/Live/v8',
+    creditregistry_subscriber_id: '735897735897476291',
+    creditregistry_email: 'digital@opticomfinance.com',
+    creditregistry_password: '',
+    creditregistry_enquiry_reason: 'BusinessCredit',
+    creditregistry_history_months: 24,
     min_acceptable_score: 600,
     max_delinquency_days_allowed: 30,
     auto_pull_guarantor: true,
@@ -224,9 +231,15 @@ export const AdminConfigPortal: React.FC = () => {
       if (configData.SMS_GATEWAY?.value) setSmsForm({ ...configData.SMS_GATEWAY.value });
       if (configData.CREDIT_BUREAU_CONFIG?.value) {
         setBureauForm({
-          provider: 'YOUVERIFY_BUREAU',
+          provider: 'CREDIT_REGISTRY',
           sandbox_mode: false,
-          preferred_bureau: 'crc',
+          preferred_bureau: 'creditregistry',
+          creditregistry_base_url: 'https://api.creditregistry.com/nigeria/AutoCred/Live/v8',
+          creditregistry_subscriber_id: '735897735897476291',
+          creditregistry_email: 'digital@opticomfinance.com',
+          creditregistry_password: '',
+          creditregistry_enquiry_reason: 'BusinessCredit',
+          creditregistry_history_months: 24,
           min_acceptable_score: 600,
           max_delinquency_days_allowed: 30,
           auto_pull_guarantor: true,
@@ -1653,7 +1666,7 @@ export const AdminConfigPortal: React.FC = () => {
             </div>
           </div>
 
-          {/* SECTION 3: CRC CREDIT BUREAU GATEWAY (OPTION B: YOUVERIFY / LIVECONNECT) */}
+          {/* SECTION 3: CREDITREGISTRY NIGERIA & CREDIT BUREAU POLICY */}
           <div className="card">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginBottom: '1.25rem' }}>
               <div style={{
@@ -1670,10 +1683,10 @@ export const AdminConfigPortal: React.FC = () => {
               </div>
               <div>
                 <h2 style={{ fontSize: '1.15rem', fontWeight: 700, margin: 0, color: 'var(--text-highlight)' }}>
-                  CRC Credit Bureau Gateway &amp; Score Policy (Option B: Youverify)
+                  CreditRegistry Nigeria (AutoCred v8) &amp; Score Policy
                 </h2>
                 <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: 0 }}>
-                  Configure CRC Credit Bureau checks via Youverify v2 (`/v2/api/identity/credit-report/ng/individual`), minimum score cut-offs, and guarantor auto-checks.
+                  Configure Opticom&apos;s primary CreditRegistry AutoCred v8 gateway, SMARTScore cut-offs (100–999), delinquency limits, and guarantor pulls.
                 </p>
               </div>
             </div>
@@ -1683,11 +1696,12 @@ export const AdminConfigPortal: React.FC = () => {
                 <label className="form-label" style={{ fontWeight: 600 }}>Integration Route</label>
                 <select
                   className="form-input"
-                  value={bureauForm.provider || 'YOUVERIFY_BUREAU'}
+                  value={bureauForm.provider || 'CREDIT_REGISTRY'}
                   onChange={(e) => setBureauForm({ ...bureauForm, provider: e.target.value })}
                 >
-                  <option value="YOUVERIFY_BUREAU">Option B: Youverify Credit Report (CRC / FirstCentral)</option>
-                  <option value="DIRECT_CRC_LIVECONNECT">Option A: Direct CRC LiveConnect (Future Corporate + Reporting)</option>
+                  <option value="CREDIT_REGISTRY">Primary: CreditRegistry Nigeria (AutoCred API v8 — Opticom)</option>
+                  <option value="YOUVERIFY_BUREAU">Fallback: Youverify Credit Report (CRC / FirstCentral)</option>
+                  <option value="DIRECT_CRC_LIVECONNECT">Optional: Direct CRC LiveConnect</option>
                 </select>
               </div>
 
@@ -1698,17 +1712,17 @@ export const AdminConfigPortal: React.FC = () => {
                   value={bureauForm.sandbox_mode ? 'SANDBOX' : 'LIVE'}
                   onChange={(e) => setBureauForm({ ...bureauForm, sandbox_mode: e.target.value === 'SANDBOX' })}
                 >
-                  <option value="LIVE">Live Youverify API (api.youverify.co)</option>
+                  <option value="LIVE">Live API (Production Endpoint)</option>
                   <option value="SANDBOX">Deterministic UAT Sandbox Simulator</option>
                 </select>
               </div>
 
               <div className="form-group">
-                <label className="form-label" style={{ fontWeight: 600 }}>Minimum Acceptable Bureau Score (300–850)</label>
+                <label className="form-label" style={{ fontWeight: 600 }}>Minimum Acceptable Bureau Score (100–999)</label>
                 <input
                   type="number"
-                  min={300}
-                  max={850}
+                  min={100}
+                  max={999}
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}
                   value={bureauForm.min_acceptable_score ?? 600}
@@ -1731,19 +1745,96 @@ export const AdminConfigPortal: React.FC = () => {
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Flags active arrears / NPL past threshold</span>
               </div>
 
-              <div className="form-group">
-                <label className="form-label" style={{ fontWeight: 600 }}>Enquiry Reason (Youverify API)</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                  placeholder="borrower_existing_credit"
-                  value={bureauForm.enquiry_reason || 'borrower_existing_credit'}
-                  onChange={(e) => setBureauForm({ ...bureauForm, enquiry_reason: e.target.value })}
-                />
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Mandatory Youverify parameter (e.g. borrower_existing_credit)</span>
-              </div>
+              {bureauForm.provider === 'YOUVERIFY_BUREAU' && (
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Enquiry Reason (Youverify API)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                    placeholder="borrower_existing_credit"
+                    value={bureauForm.enquiry_reason || 'borrower_existing_credit'}
+                    onChange={(e) => setBureauForm({ ...bureauForm, enquiry_reason: e.target.value })}
+                  />
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Mandatory Youverify parameter (e.g. borrower_existing_credit)</span>
+                </div>
+              )}
             </div>
+
+            {(bureauForm.provider === 'CREDIT_REGISTRY' || !bureauForm.provider) && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', padding: '1rem', background: 'var(--bg-dark)', borderRadius: '8px', border: '1px solid var(--border-subtle)', marginBottom: '1rem' }}>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>CreditRegistry AutoCred v8 URL</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}
+                    value={bureauForm.creditregistry_base_url || ''}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_base_url: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Subscriber ID</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}
+                    value={bureauForm.creditregistry_subscriber_id || ''}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_subscriber_id: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Registered Agent Email</label>
+                  <input
+                    type="email"
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                    value={bureauForm.creditregistry_email || ''}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_email: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Agent Password / API Secret</label>
+                  <input
+                    type="password"
+                    className="form-input"
+                    placeholder="Enter CreditRegistry API Password..."
+                    value={bureauForm.creditregistry_password || ''}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_password: e.target.value })}
+                  />
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Required for live AutoCred v8 `/api/Login`</span>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>AutoCred Enquiry Reason</label>
+                  <select
+                    className="form-input"
+                    value={bureauForm.creditregistry_enquiry_reason || 'BusinessCredit'}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_enquiry_reason: e.target.value })}
+                  >
+                    <option value="BusinessCredit">BusinessCredit</option>
+                    <option value="PersonalLoan">PersonalLoan</option>
+                    <option value="KYCCheck">KYCCheck</option>
+                    <option value="AutoLoanOrLease">AutoLoanOrLease</option>
+                    <option value="EquipmentLoanOrLease">EquipmentLoanOrLease</option>
+                    <option value="MicroLoan">MicroLoan</option>
+                    <option value="OverdraftAccountApplication">OverdraftAccountApplication</option>
+                    <option value="ExistingAccountMonitoring">ExistingAccountMonitoring</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>History Length (Months)</label>
+                  <input
+                    type="number"
+                    min={6}
+                    max={120}
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                    value={bureauForm.creditregistry_history_months ?? 24}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_history_months: parseInt(e.target.value || '24', 10) })}
+                  />
+                </div>
+              </div>
+            )}
 
             <div style={{ marginBottom: '1rem' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}>

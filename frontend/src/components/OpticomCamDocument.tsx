@@ -324,7 +324,7 @@ export const OpticomCamDocument: React.FC<OpticomCamProps> = ({ cam, onAnalystSi
               <span>CREDIT CHECK REPORT</span>
               {credit_checks?.bureau_score !== undefined && credit_checks?.bureau_score !== null && (
                 <span style={{ fontSize: '0.78rem', fontWeight: 700, color: credit_checks.bureau_score >= 600 ? '#059669' : '#dc2626' }}>
-                  {credit_checks.bureau_provider || 'CRC Credit Bureau'}: Score {credit_checks.bureau_score}/850 ({credit_checks.bureau_score_band || 'VERIFIED'})
+                  {credit_checks.bureau_provider || 'CreditRegistry Nigeria'}: Score {credit_checks.bureau_score}/{credit_checks.bureau_score_scale || 999} ({credit_checks.bureau_score_band || 'VERIFIED'})
                 </span>
               )}
             </div>

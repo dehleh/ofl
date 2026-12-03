@@ -124,56 +124,59 @@ def test_consent_required_for_credit_bureau_pull(db_session: Session):
 def test_subprime_npl_and_undisclosed_debt_flags_and_caching(db_session: Session):
     # BVN starting with 999 triggers Sandbox Subprime (score 510, ₦1.85M overdue @ 120 DPD)
     case, cust, app_rec = _create_case(db_session, bvn="99912345678", existing_debt=20_000.0, guarantor_bvn="22889900112")
+    yv_cfg = {"provider": "YOUVERIFY_BUREAU", "sandbox_mode": True, "min_acceptable_score": 600, "max_delinquency_days_allowed": 30, "auto_pull_guarantor": True}
     try:
-        res = client.post(
-            f"/api/v1/cases/{case.id}/credit-bureau/pull",
-            json={"consent_confirmed": True, "actor": "Credit Analyst"}
-        )
-        assert res.status_code == 200
-        data = res.json()
-        assert data["status"] == "FLAGGED"
-        assert data["bureau_report"]["score"] == 510
-        assert data["bureau_report"]["score_band"] == "SUBPRIME"
-        assert data["bureau_report"]["guarantor_bureau"]["checked"] is True
-        assert data["bureau_report"]["guarantor_bureau"]["score"] == 728
+        with patch("app.core.config_manager.ConfigManager.get_config_value", return_value=yv_cfg):
+            res = client.post(
+                f"/api/v1/cases/{case.id}/credit-bureau/pull",
+                json={"consent_confirmed": True, "actor": "Credit Analyst"}
+            )
+            assert res.status_code == 200
+            data = res.json()
+            assert data["status"] == "FLAGGED"
+            assert data["bureau_report"]["score"] == 510
+            assert data["bureau_report"]["score_band"] == "SUBPRIME"
+            assert data["bureau_report"]["guarantor_bureau"]["checked"] is True
+            assert data["bureau_report"]["guarantor_bureau"]["score"] == 728
 
-        flag_codes = {f["code"] for f in data["financial_assessment"]["policy_flags"]}
-        assert "LOW_BUREAU_SCORE" in flag_codes
-        assert "ACTIVE_NPL_OR_ARREARS" in flag_codes
-        assert "UNDISCLOSED_BUREAU_DEBT" in flag_codes
-        assert data["financial_assessment"]["deterministic_verdict"] == "POLICY_EXCEPTION"
+            flag_codes = {f["code"] for f in data["financial_assessment"]["policy_flags"]}
+            assert "LOW_BUREAU_SCORE" in flag_codes
+            assert "ACTIVE_NPL_OR_ARREARS" in flag_codes
+            assert "UNDISCLOSED_BUREAU_DEBT" in flag_codes
+            assert data["financial_assessment"]["deterministic_verdict"] == "POLICY_EXCEPTION"
 
-        # Second call without force_refresh returns cached pull without inserting a second KYCCheck
-        res_cached = client.post(
-            f"/api/v1/cases/{case.id}/credit-bureau/pull",
-            json={"consent_confirmed": True, "force_refresh": False}
-        )
-        assert res_cached.status_code == 200
-        assert res_cached.json()["cached"] is True
-        count_checks = db_session.query(KYCCheck).filter(
-            KYCCheck.case_id == case.id,
-            KYCCheck.provider == "YOUVERIFY_CRC_BUREAU"
-        ).count()
-        assert count_checks == 1
+            # Second call without force_refresh returns cached pull without inserting a second KYCCheck
+            res_cached = client.post(
+                f"/api/v1/cases/{case.id}/credit-bureau/pull",
+                json={"consent_confirmed": True, "force_refresh": False}
+            )
+            assert res_cached.status_code == 200
+            assert res_cached.json()["cached"] is True
+            count_checks = db_session.query(KYCCheck).filter(
+                KYCCheck.case_id == case.id,
+                KYCCheck.provider == "YOUVERIFY_CRC_BUREAU"
+            ).count()
+            assert count_checks == 1
 
-        # Verify CAM embeds live bureau scorecard & tradelines automatically
-        db_session.refresh(case)
-        latest_fa = (
-            db_session.query(FinancialAssessment)
-            .filter(FinancialAssessment.case_id == case.id)
-            .order_by(FinancialAssessment.created_at.desc())
-            .first()
-        )
-        cam_payload = VertexAICamService.build_opticom_cam_template_data(case, latest_fa, actor="Analyst")
-        assert cam_payload["credit_checks"]["bureau_score"] == 510
-        assert "510/850" in cam_payload["credit_checks"]["promoter_search"]
-        assert cam_payload["credit_checks"]["external_report"][0]["institution"] == "Access Bank Plc"
+            # Verify CAM embeds live bureau scorecard & tradelines automatically
+            db_session.refresh(case)
+            latest_fa = (
+                db_session.query(FinancialAssessment)
+                .filter(FinancialAssessment.case_id == case.id)
+                .order_by(FinancialAssessment.created_at.desc())
+                .first()
+            )
+            cam_payload = VertexAICamService.build_opticom_cam_template_data(case, latest_fa, actor="Analyst")
+            assert cam_payload["credit_checks"]["bureau_score"] == 510
+            assert "510/850" in cam_payload["credit_checks"]["promoter_search"]
+            assert cam_payload["credit_checks"]["external_report"][0]["institution"] == "Access Bank Plc"
     finally:
         _cleanup_case(db_session, case.id, app_rec.id, cust.id)
 
 
 def test_live_youverify_http_normalization_and_403_handling(db_session: Session):
     case, cust, app_rec = _create_case(db_session, bvn="22778899110", existing_debt=100_000.0, guarantor_bvn="")
+    yv_live_cfg = {"provider": "YOUVERIFY_BUREAU", "sandbox_mode": False, "min_acceptable_score": 600, "max_delinquency_days_allowed": 30, "auto_pull_guarantor": False, "enquiry_reason": "borrower_existing_credit"}
     try:
         # 1. Mock live Youverify HTTP 200 OK CRC Bureau response
         mock_ok_res = MagicMock()
@@ -209,7 +212,8 @@ def test_live_youverify_http_normalization_and_403_handling(db_session: Session)
             }
         }
 
-        with patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
+        with patch("app.core.config_manager.ConfigManager.get_config_value", return_value=yv_live_cfg), \
+             patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
              patch("app.integrations.youverify_adapter.settings.YOUVERIFY_API_KEY", "live_test_key"), \
              patch("app.integrations.youverify_adapter.httpx.Client") as mock_client_cls:
             mock_client_cls.return_value.__enter__.return_value.post.return_value = mock_ok_res
@@ -280,7 +284,8 @@ def test_live_youverify_http_normalization_and_403_handling(db_session: Session)
             }
         }
 
-        with patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
+        with patch("app.core.config_manager.ConfigManager.get_config_value", return_value=yv_live_cfg), \
+             patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
              patch("app.integrations.youverify_adapter.settings.YOUVERIFY_API_KEY", "live_test_key"), \
              patch("app.integrations.youverify_adapter.httpx.Client") as mock_client_cls:
             mock_client_cls.return_value.__enter__.return_value.post.return_value = mock_v2_standard_res
@@ -303,7 +308,8 @@ def test_live_youverify_http_normalization_and_403_handling(db_session: Session)
         mock_403_res.content = b"{}"
         mock_403_res.json.return_value = {"success": False, "message": "Forbidden: Credit Bureau module inactive"}
 
-        with patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
+        with patch("app.core.config_manager.ConfigManager.get_config_value", return_value=yv_live_cfg), \
+             patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
              patch("app.integrations.youverify_adapter.settings.YOUVERIFY_API_KEY", "live_test_key"), \
              patch("app.integrations.youverify_adapter.httpx.Client") as mock_client_cls:
             mock_client_cls.return_value.__enter__.return_value.post.return_value = mock_403_res
@@ -340,7 +346,8 @@ def test_live_youverify_http_normalization_and_403_handling(db_session: Session)
             }
         }
 
-        with patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
+        with patch("app.core.config_manager.ConfigManager.get_config_value", return_value=yv_live_cfg), \
+             patch("app.integrations.youverify_adapter.settings.MOCK_YOUVERIFY_SANDBOX", False), \
              patch("app.integrations.youverify_adapter.settings.YOUVERIFY_API_KEY", "live_test_key"), \
              patch("app.integrations.youverify_adapter.httpx.Client") as mock_client_cls:
             mock_client_cls.return_value.__enter__.return_value.post.return_value = mock_noisy_res

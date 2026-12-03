@@ -1102,23 +1102,33 @@ class YouverifyAdapter:
         actor: str = "Credit Analyst"
     ) -> Tuple[bool, Dict[str, Any]]:
         """
-        Pulls Option B Credit Bureau / CRC report via Youverify v2 (/v2/api/identity/credit-report/ng/individual)
-        for the applicant (and guarantor if supplied/configured), caches result in KYCCheck to prevent
-        duplicate billing, and logs NDPA consent + audit event.
+        Pulls borrower (and optional guarantor) Credit Bureau report using the active
+        configured route in CREDIT_BUREAU_CONFIG:
+        - 'CREDIT_REGISTRY': Opticom primary direct CreditRegistry Nigeria AutoCred v8 API
+        - 'YOUVERIFY_BUREAU': Fallback Youverify v2 (/v2/api/identity/credit-report/ng/individual)
+        Caches PASSED/WARNING/FLAGGED lookups in KYCCheck to prevent duplicate billing.
         """
         if not consent_confirmed:
             return False, {
                 "status": "CONSENT_REQUIRED",
-                "error": "Explicit borrower NDPA/FCRA credit bureau enquiry consent is required before pulling CRC Credit Bureau records."
+                "error": "Explicit borrower NDPA/FCRA credit bureau enquiry consent is required before pulling credit bureau records."
             }
 
-        # Reuse cached bureau pull unless force_refresh=True
+        from ..core.config_manager import ConfigManager
+        from .credit_registry_adapter import CreditRegistryAdapter
+
+        bureau_cfg = ConfigManager.get_config_value(db, "CREDIT_BUREAU_CONFIG") or {}
+        provider_route = str(bureau_cfg.get("provider") or "CREDIT_REGISTRY").strip().upper()
+        use_credit_registry = provider_route == "CREDIT_REGISTRY"
+        kyc_provider_tag = "CREDIT_REGISTRY" if use_credit_registry else "YOUVERIFY_CRC_BUREAU"
+
+        # Reuse cached bureau pull for the active provider unless force_refresh=True
         if not force_refresh:
             cached = (
                 db.query(KYCCheck)
                 .filter(
                     KYCCheck.case_id == credit_case.id,
-                    KYCCheck.provider == "YOUVERIFY_CRC_BUREAU",
+                    KYCCheck.provider == kyc_provider_tag,
                     KYCCheck.status.in_(["PASSED", "WARNING", "FLAGGED"])
                 )
                 .order_by(KYCCheck.created_at.desc())
@@ -1133,8 +1143,6 @@ class YouverifyAdapter:
                     "bureau_report": cached.result_summary
                 }
 
-        from ..core.config_manager import ConfigManager
-        bureau_cfg = ConfigManager.get_config_value(db, "CREDIT_BUREAU_CONFIG") or {}
         sandbox_mode = bool(bureau_cfg.get("sandbox_mode", settings.MOCK_YOUVERIFY_SANDBOX))
         min_score = int(bureau_cfg.get("min_acceptable_score", 600) or 600)
         max_dpd_allowed = int(bureau_cfg.get("max_delinquency_days_allowed", 30) or 30)
@@ -1149,23 +1157,37 @@ class YouverifyAdapter:
         target_guarantor_bvn = (guarantor_bvn or raw.get("guarantor_bvn") or "").strip()
         target_guarantor_name = raw.get("guarantor_name") or "Facility Guarantor"
 
-        enquiry_reason = str(bureau_cfg.get("enquiry_reason") or "borrower_existing_credit").strip()
+        def _fetch_subject(subj_bvn: str, subj_name: Optional[str], use_sandbox: bool) -> Tuple[str, Dict[str, Any]]:
+            if use_credit_registry:
+                return CreditRegistryAdapter.fetch_subject_report(
+                    bvn=subj_bvn,
+                    subject_name=subj_name,
+                    sandbox_mode=use_sandbox,
+                    base_url=bureau_cfg.get("creditregistry_base_url"),
+                    subscriber_id=bureau_cfg.get("creditregistry_subscriber_id"),
+                    email=bureau_cfg.get("creditregistry_email"),
+                    password=bureau_cfg.get("creditregistry_password"),
+                    enquiry_reason=bureau_cfg.get("creditregistry_enquiry_reason") or "BusinessCredit",
+                    history_months=int(bureau_cfg.get("creditregistry_history_months", 24) or 24)
+                )
+            return cls._fetch_single_subject_bureau(
+                bvn=subj_bvn,
+                subject_name=subj_name,
+                case_number=credit_case.case_number,
+                sandbox_mode=use_sandbox,
+                base_url=settings.YOUVERIFY_BASE_URL,
+                enquiry_reason=str(bureau_cfg.get("enquiry_reason") or "borrower_existing_credit").strip()
+            )
 
-        outcome, report = cls._fetch_single_subject_bureau(
-            bvn=target_bvn,
-            subject_name=target_name,
-            case_number=credit_case.case_number,
-            sandbox_mode=sandbox_mode,
-            base_url=settings.YOUVERIFY_BASE_URL,
-            enquiry_reason=enquiry_reason
-        )
+        outcome, report = _fetch_subject(target_bvn, target_name, sandbox_mode)
 
-        provider_ref = f"YV-CRC-{utc_now().strftime('%Y%m%d%H%M%S')}-{generate_uuid()[:6].upper()}"
+        ref_prefix = "CR-NG" if use_credit_registry else "YV-CRC"
+        provider_ref = f"{ref_prefix}-{utc_now().strftime('%Y%m%d%H%M%S')}-{generate_uuid()[:6].upper()}"
 
         if outcome not in ("OK", "NO_HIT"):
             check = KYCCheck(
                 case_id=credit_case.id,
-                provider="YOUVERIFY_CRC_BUREAU",
+                provider=kyc_provider_tag,
                 provider_ref=provider_ref,
                 status="FAILED",
                 result_summary=report,
@@ -1185,7 +1207,7 @@ class YouverifyAdapter:
             ))
             db.commit()
             return False, {
-                "provider": "YOUVERIFY_CRC_BUREAU",
+                "provider": kyc_provider_tag,
                 "provider_ref": provider_ref,
                 "status": outcome,
                 "error": report.get("error"),
@@ -1195,15 +1217,8 @@ class YouverifyAdapter:
         # Pull guarantor bureau report if enabled and different BVN supplied
         guarantor_summary: Dict[str, Any] = {"checked": False}
         if auto_pull_guarantor and target_guarantor_bvn and target_guarantor_bvn != target_bvn:
-            guarantor_sandbox = sandbox_mode or report.get("mode") == "SANDBOX_YOUVERIFY_CRC"
-            g_outcome, g_report = cls._fetch_single_subject_bureau(
-                bvn=target_guarantor_bvn,
-                subject_name=target_guarantor_name,
-                case_number=credit_case.case_number,
-                sandbox_mode=guarantor_sandbox,
-                base_url=settings.YOUVERIFY_BASE_URL,
-                enquiry_reason=enquiry_reason
-            )
+            guarantor_sandbox = sandbox_mode or str(report.get("mode", "")).startswith("SANDBOX_")
+            g_outcome, g_report = _fetch_subject(target_guarantor_bvn, target_guarantor_name, guarantor_sandbox)
             if g_outcome in ("OK", "NO_HIT"):
                 guarantor_summary = {
                     "checked": True,
@@ -1211,6 +1226,7 @@ class YouverifyAdapter:
                     "bvn": target_guarantor_bvn,
                     "score": g_report.get("score"),
                     "score_band": g_report.get("score_band"),
+                    "score_scale": g_report.get("score_scale") or (999 if use_credit_registry else 850),
                     "active_loans": (g_report.get("summary") or {}).get("total_active_loans", 0),
                     "overdue_balance": (g_report.get("summary") or {}).get("total_overdue_balance", 0.0),
                     "status": "NO_HIT" if g_outcome == "NO_HIT" else (
@@ -1243,7 +1259,7 @@ class YouverifyAdapter:
 
         check = KYCCheck(
             case_id=credit_case.id,
-            provider="YOUVERIFY_CRC_BUREAU",
+            provider=kyc_provider_tag,
             provider_ref=provider_ref,
             status=kyc_status,
             result_summary=report,
@@ -1258,8 +1274,9 @@ class YouverifyAdapter:
             entity="KYCCheck",
             entity_id=provider_ref,
             correlation_id=credit_case.case_number,
-            reason=f"CRC Bureau Pull via Youverify: Score={score}, Overdue=₦{overdue:,.2f}, Status={kyc_status}",
+            reason=f"{report.get('bureau_provider', kyc_provider_tag)} Pull: Score={score}, Overdue=₦{overdue:,.2f}, Status={kyc_status}",
             details={
+                "provider": kyc_provider_tag,
                 "bvn": target_bvn,
                 "score": score,
                 "score_band": report.get("score_band"),

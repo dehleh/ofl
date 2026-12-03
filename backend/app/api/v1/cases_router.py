@@ -150,7 +150,7 @@ def get_case_workspace(case_id: str, db: Session = Depends(get_db)):
         "members": board_members_status
     }
     
-    latest_bureau = next((k for k in kyc_checks if k.provider == "YOUVERIFY_CRC_BUREAU"), None)
+    latest_bureau = next((k for k in kyc_checks if k.provider in ("CREDIT_REGISTRY", "YOUVERIFY_CRC_BUREAU")), None)
 
     return {
         "case": {

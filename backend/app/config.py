@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     YOUVERIFY_API_KEY: str = os.getenv("YOUVERIFY_API_KEY", "q6VMnCWC.HFrVDW4ycU1bcnXTe9FJQ9s0MCF60kbxrnme")
     YOUVERIFY_WEBHOOK_SECRET: str = os.getenv("YOUVERIFY_WEBHOOK_SECRET", "tKQglemsJkFw4Ci6HoVMQstDsm13ZwfuYXNG")
     YOUVERIFY_BASE_URL: str = os.getenv("YOUVERIFY_BASE_URL", "https://api.youverify.co")
+    # Credit Bureau Primary Provider: CreditRegistry Nigeria AutoCred v8
+    CREDITREGISTRY_API_URL: str = os.getenv("CREDITREGISTRY_API_URL", "https://api.creditregistry.com/nigeria/AutoCred/Live/v8")
+    CREDITREGISTRY_SUBSCRIBER_ID: str = os.getenv("CREDITREGISTRY_SUBSCRIBER_ID", "735897735897476291")
+    CREDITREGISTRY_EMAIL: str = os.getenv("CREDITREGISTRY_EMAIL", "digital@opticomfinance.com")
+    CREDITREGISTRY_PASSWORD: str = os.getenv("CREDITREGISTRY_PASSWORD", "")
     # Core Banking: LOAN-DISC Loan Management System (LMS)
     MOCK_LOANDISC_INTEGRATION: bool = os.getenv("MOCK_LOANDISC_INTEGRATION", "true").lower() == "true"
     LOANDISC_API_KEY: str = os.getenv("LOANDISC_API_KEY", "")

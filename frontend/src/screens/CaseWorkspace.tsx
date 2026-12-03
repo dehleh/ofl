@@ -872,7 +872,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                 </button>
               </div>
 
-              {kyc_checks.filter((k: any) => k.provider !== 'YOUVERIFY_CRC_BUREAU').length === 0 ? (
+              {kyc_checks.filter((k: any) => k.provider !== 'YOUVERIFY_CRC_BUREAU' && k.provider !== 'CREDIT_REGISTRY').length === 0 ? (
                 <div style={{
                   padding: '1.25rem',
                   background: 'var(--bg-dark)',
@@ -889,7 +889,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                  {kyc_checks.filter((k: any) => k.provider !== 'YOUVERIFY_CRC_BUREAU').map((k: any) => (
+                  {kyc_checks.filter((k: any) => k.provider !== 'YOUVERIFY_CRC_BUREAU' && k.provider !== 'CREDIT_REGISTRY').map((k: any) => (
                     <div key={k.id} style={{
                       padding: '0.85rem',
                       background: 'var(--bg-surface)',
@@ -957,7 +957,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
               )}
             </div>
 
-            {/* Option B: CRC Credit Bureau Pull via Youverify v2 */}
+            {/* CreditRegistry Nigeria / Credit Bureau Report & Score */}
             <div style={{
               marginTop: '1.25rem',
               paddingTop: '1rem',
@@ -973,10 +973,10 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
               }}>
                 <div>
                   <h4 style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-highlight)', margin: 0 }}>
-                    CRC Credit Bureau Report &amp; Score (via Youverify)
+                    CreditRegistry / Credit Bureau Report &amp; SMARTScore
                   </h4>
                   <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                    FICO 300–850 Score, Active External Facilities, Overdue NPL Check &amp; Guarantor Surety Pull
+                    SMARTScore &amp; Risk Grade, External Facilities, Overdue Delinquency Check &amp; Guarantor Pull
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -987,7 +987,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                     style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', padding: '0.35rem 0.8rem' }}
                   >
                     <Award size={14} />
-                    <span>{bureauLoading ? 'Pulling CRC Report...' : (latest_credit_bureau ? 'View / Load Bureau' : 'Pull CRC Bureau Report')}</span>
+                    <span>{bureauLoading ? 'Pulling Credit Report...' : (latest_credit_bureau ? 'View / Load Bureau' : 'Pull CreditRegistry Report')}</span>
                   </button>
                   {latest_credit_bureau && (
                     <button
@@ -995,7 +995,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                       onClick={() => handlePullCreditBureau(true)}
                       disabled={bureauLoading}
                       style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', padding: '0.35rem 0.7rem' }}
-                      title="Force live re-query from Youverify Credit Report API"
+                      title="Force live re-query from CreditRegistry / Credit Bureau API"
                     >
                       <RefreshCw size={12} /> Refresh
                     </button>
@@ -1027,7 +1027,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                   fontSize: '0.78rem',
                   color: 'var(--text-muted)'
                 }}>
-                  No CRC Credit Bureau report pulled yet for BVN <strong>{customer?.bvn || 'N/A'}</strong>. Click <strong>Pull CRC Bureau Report</strong> to fetch external credit score &amp; active debt obligations.
+                  No CreditRegistry / Bureau report pulled yet for BVN <strong>{customer?.bvn || 'N/A'}</strong>. Click <strong>Pull CreditRegistry Report</strong> to fetch external credit score &amp; active debt obligations.
                 </div>
               ) : latest_credit_bureau.result_summary?.action_required || latest_credit_bureau.status === 'FAILED' ? (
                 <div style={{
@@ -1055,7 +1055,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.6rem' }}>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: '0.84rem', color: 'var(--text-highlight)' }}>
-                        {latest_credit_bureau.result_summary?.bureau_provider || 'CRC Credit Bureau (via Youverify)'}
+                        {latest_credit_bureau.result_summary?.bureau_provider || 'CreditRegistry Nigeria (AutoCred v8)'}
                       </div>
                       <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
                         Ref: {latest_credit_bureau.result_summary?.report_reference || latest_credit_bureau.provider_ref}
@@ -1070,7 +1070,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                         background: (latest_credit_bureau.result_summary?.score || 0) >= 650 ? 'rgba(16,185,129,0.14)' : (latest_credit_bureau.result_summary?.score || 0) >= 600 ? 'rgba(245,158,11,0.14)' : 'rgba(220,38,38,0.14)',
                         color: (latest_credit_bureau.result_summary?.score || 0) >= 650 ? '#059669' : (latest_credit_bureau.result_summary?.score || 0) >= 600 ? '#d97706' : '#dc2626'
                       }}>
-                        Score: {latest_credit_bureau.result_summary?.score ?? 'NO-HIT'} / 850 ({latest_credit_bureau.result_summary?.score_band})
+                        Score: {latest_credit_bureau.result_summary?.score ?? 'NO-HIT'} / {latest_credit_bureau.result_summary?.score_scale || (String(latest_credit_bureau.result_summary?.bureau_provider || '').toLowerCase().includes('creditregistry') ? 999 : 850)} ({latest_credit_bureau.result_summary?.score_band})
                       </span>
                       <span className={`status-pill ${latest_credit_bureau.status === 'PASSED' ? 'pill-green' : latest_credit_bureau.status === 'WARNING' ? 'pill-amber' : 'pill-red'}`}>
                         {latest_credit_bureau.status}
@@ -1089,7 +1089,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
 
                   {latest_credit_bureau.result_summary?.guarantor_bureau?.checked && (
                     <div style={{ fontSize: '0.74rem', padding: '5px 8px', background: 'rgba(0,150,204,0.08)', borderRadius: '4px', marginBottom: '0.65rem' }}>
-                      <strong>Guarantor Bureau ({latest_credit_bureau.result_summary.guarantor_bureau.name}):</strong> Score {latest_credit_bureau.result_summary.guarantor_bureau.score ?? 'NO-HIT'}/850 ({latest_credit_bureau.result_summary.guarantor_bureau.score_band}) • Overdue: ₦{(latest_credit_bureau.result_summary.guarantor_bureau.overdue_balance ?? 0).toLocaleString()}
+                      <strong>Guarantor Bureau ({latest_credit_bureau.result_summary.guarantor_bureau.name}):</strong> Score {latest_credit_bureau.result_summary.guarantor_bureau.score ?? 'NO-HIT'}/{latest_credit_bureau.result_summary.guarantor_bureau.score_scale || (String(latest_credit_bureau.result_summary?.bureau_provider || '').toLowerCase().includes('creditregistry') ? 999 : 850)} ({latest_credit_bureau.result_summary.guarantor_bureau.score_band}) • Overdue: ₦{(latest_credit_bureau.result_summary.guarantor_bureau.overdue_balance ?? 0).toLocaleString()}
                     </div>
                   )}
 
@@ -1203,7 +1203,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
               <div className="metric-footer">Policy Min: 120% for &gt;₦5m</div>
             </div>
             <div className="metric-card">
-              <div className="metric-label">CRC Bureau Score (300–850)</div>
+              <div className="metric-label">Bureau / SMARTScore</div>
               <div className="metric-value" style={{
                 color: ratios.bureau_score === undefined || ratios.bureau_score === null
                   ? 'var(--text-muted)'
@@ -1214,7 +1214,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                   : (latest_credit_bureau?.result_summary?.score ?? 'Not Pulled')}
               </div>
               <div className="metric-footer">
-                {ratios.bureau_score_band || latest_credit_bureau?.result_summary?.score_band || 'Run CRC Bureau Check in Overview'}
+                {ratios.bureau_score_band || latest_credit_bureau?.result_summary?.score_band || 'Run Credit Bureau Check in Overview'}
               </div>
             </div>
           </div>

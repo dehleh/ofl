@@ -1,0 +1,618 @@
+"""
+CreditRegistry Nigeria AutoCred API v8 Integration Adapter
+----------------------------------------------------------
+Direct integration for Opticom Finance House's primary credit bureau provider:
+  Base URL:      https://api.creditregistry.com/nigeria/AutoCred/Live/v8
+  Subscriber ID: 735897735897476291
+  Agent Email:   digital@opticomfinance.com
+
+Flow:
+  1. POST /api/Login         -> obtain short-lived SessionCode
+  2. POST /api/FindSummary   -> resolve RegistryID by 11-digit BVN (or fallback query)
+  3. POST /api/GetReport203  -> fetch AccountData + SMARTScore + ScoreFactors + PDF summary
+     (automatically falls back to POST /api/GetReport201 if product 8203 is unavailable)
+  4. POST /api/Logout        -> clean session teardown in finally block
+"""
+import logging
+import re
+from typing import Any, Dict, List, Optional, Tuple
+import httpx
+
+from ..config import settings
+from ..database import generate_uuid, utc_now
+
+logger = logging.getLogger("ofl.credit_registry")
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return float(val)
+    cleaned = str(val).replace(",", "").replace("₦", "").replace("NGN", "").strip()
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
+
+
+def _safe_int(val: Any, default: Optional[int] = 0) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return int(val)
+    cleaned = str(val).replace(",", "").strip()
+    if not cleaned:
+        return default
+    try:
+        return int(float(cleaned))
+    except ValueError:
+        return default
+
+
+def normalize_creditregistry_base_url(url: Optional[str]) -> str:
+    """
+    Normalizes either the Swagger index URL
+    (https://api.creditregistry.com/nigeria/AutoCred/Live/v8/index.html)
+    or bare API root URL into the clean AutoCred v8 API base URL.
+    """
+    raw = (url or settings.CREDITREGISTRY_API_URL or "https://api.creditregistry.com/nigeria/AutoCred/Live/v8").strip()
+    raw = re.sub(r"/index\.html/?$", "", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"/swagger.*$", "", raw, flags=re.IGNORECASE)
+    return raw.rstrip("/")
+
+
+class CreditRegistryAdapter:
+    """
+    Production client & normalizer for CreditRegistry Nigeria AutoCred API v8.
+    Outputs Opticom's canonical bureau report dictionary consumed by
+    FinancialEngine, CaseWorkspace, and VertexAICamService.
+    """
+
+    VALID_ENQUIRY_REASONS = {
+        "KYCCheck",
+        "PersonalLoan",
+        "MicroLoan",
+        "NanoLoan",
+        "BusinessCredit",
+        "CreditCardApplication",
+        "CreditReportOrderByOwner",
+        "OverdraftAccountApplication",
+        "AutoLoanOrLease",
+        "MortgageCredit",
+        "EquipmentLoanOrLease",
+        "ExistingAccountMonitoring",
+        "LineLimitReview",
+        "HirePurchase",
+        "SalaryAdvance",
+        "DebtConsolidation",
+    }
+
+    @staticmethod
+    def score_band(score: Optional[int]) -> str:
+        if score is None:
+            return "NO_HIT"
+        if score >= 750:
+            return "PRIME"
+        if score >= 650:
+            return "GOOD"
+        if score >= 550:
+            return "FAIR"
+        return "SUBPRIME"
+
+    @classmethod
+    def normalize_enquiry_reason(cls, reason: Optional[str]) -> str:
+        val = (reason or "BusinessCredit").strip()
+        if val in cls.VALID_ENQUIRY_REASONS:
+            return val
+        mapping = {
+            "borrower_existing_credit": "BusinessCredit",
+            "credit_underwriting": "BusinessCredit",
+            "kyc": "KYCCheck",
+            "personal": "PersonalLoan",
+            "business": "BusinessCredit",
+        }
+        return mapping.get(val.lower(), "BusinessCredit")
+
+    @staticmethod
+    def _extract_dpd(acc: Dict[str, Any], is_delinquent_bucket: bool = False) -> int:
+        for key in ("Days_Overdue", "DaysOverdue", "DaysInArrears", "MaxDaysOverdue"):
+            if acc.get(key) is not None:
+                parsed = _safe_int(acc.get(key), default=None)
+                if parsed is not None:
+                    return max(0, parsed)
+
+        status_text = " ".join(
+            str(acc.get(k) or "")
+            for k in ("Account_Status", "Delinquency_Statements", "Legal_Status", "PaymentProfile")
+        )
+        m = re.search(r"(\d+)\s*\+?\s*(?:dpd|days?)", status_text, flags=re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+
+        lower = status_text.lower()
+        if "lost" in lower or "written off" in lower or "write-off" in lower:
+            return 180
+        if "doubtful" in lower:
+            return 120
+        if "substandard" in lower or "delinquent" in lower or "past due" in lower or is_delinquent_bucket:
+            return 60
+        return 0
+
+    @classmethod
+    def _normalize_accounts(
+        cls,
+        raw_list: List[Dict[str, Any]],
+        default_status: str,
+        is_delinquent_bucket: bool = False
+    ) -> Tuple[List[Dict[str, Any]], float, int]:
+        accounts: List[Dict[str, Any]] = []
+        est_monthly_debt = 0.0
+        max_dpd = 0
+
+        for acc in raw_list or []:
+            bal = _safe_float(acc.get("Balance") or acc.get("Current_Balance") or acc.get("Outstanding_Balance"))
+            orig = _safe_float(acc.get("Credit_Limit") or acc.get("Original_Amount") or acc.get("Loan_Amount"))
+            pmt = _safe_float(acc.get("Minimum_Installment") or acc.get("Payment") or acc.get("Installment_Amount"))
+            dpd = cls._extract_dpd(acc, is_delinquent_bucket=is_delinquent_bucket)
+            overdue_amt = _safe_float(acc.get("Amount_Overdue") or acc.get("Overdue_Balance") or acc.get("Past_Due_Amount"))
+            if is_delinquent_bucket and overdue_amt == 0.0 and bal > 0:
+                overdue_amt = bal
+
+            status_val = str(
+                acc.get("Account_Status")
+                or acc.get("Legal_Status")
+                or default_status
+            ).strip() or default_status
+
+            if bal > 0 and pmt == 0.0 and default_status != "Closed":
+                pmt = round(bal / 12.0, 2)
+
+            if default_status != "Closed" and (
+                bal > 0 or "performing" in status_val.lower() or "active" in status_val.lower() or is_delinquent_bucket
+            ):
+                est_monthly_debt += pmt
+
+            max_dpd = max(max_dpd, dpd)
+
+            accounts.append({
+                "institution": (
+                    acc.get("CreditorName")
+                    or acc.get("SubscriberName")
+                    or acc.get("Creditor_Registry_ID")
+                    or "Reporting Credit Institution"
+                ),
+                "facility_type": (
+                    acc.get("Account_Type_Description")
+                    or acc.get("Account_Type")
+                    or acc.get("Purpose")
+                    or "Commercial / Consumer Credit"
+                ),
+                "loan_amount": round(orig, 2),
+                "effective_date": str(acc.get("Date_Opened") or acc.get("Date_First_Reported") or "N/A")[:10],
+                "expiry_date": str(acc.get("Account_Status_Date") or acc.get("Term") or "N/A")[:10],
+                "repayment_amount": round(pmt, 2),
+                "outstanding_balance": round(bal, 2),
+                "overdue_balance": round(overdue_amt, 2),
+                "days_overdue": dpd,
+                "status": status_val,
+            })
+
+        return accounts, round(est_monthly_debt, 2), max_dpd
+
+    @classmethod
+    def normalize_report_response(
+        cls,
+        raw_payload: Dict[str, Any],
+        bvn: str,
+        subject_name: Optional[str] = None,
+        registry_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Normalizes CreditRegistry AutoCred v8 GetReport203 / GetReport201 JSON payload
+        into Opticom's canonical bureau report dictionary.
+        """
+        account_data = raw_payload.get("AccountData") or {}
+        performing_raw = account_data.get("PerformingAccounts") or []
+        delinquent_raw = account_data.get("DelinquentAccounts") or []
+        written_off_raw = account_data.get("WrittenOffAccounts") or []
+        closed_raw = account_data.get("ClosedAccounts") or []
+
+        perf_accounts, perf_pmt, perf_dpd = cls._normalize_accounts(performing_raw, "Performing", False)
+        delinq_accounts, delinq_pmt, delinq_dpd = cls._normalize_accounts(delinquent_raw, "Delinquent", True)
+        wo_accounts, wo_pmt, wo_dpd = cls._normalize_accounts(written_off_raw, "Written Off", True)
+        closed_accounts, _, _ = cls._normalize_accounts(closed_raw, "Closed", False)
+
+        all_accounts = delinq_accounts + wo_accounts + perf_accounts + closed_accounts
+        active_accounts = delinq_accounts + wo_accounts + perf_accounts
+
+        total_outstanding = round(sum(a["outstanding_balance"] for a in active_accounts), 2)
+        total_overdue = round(sum(a["overdue_balance"] for a in (delinq_accounts + wo_accounts + perf_accounts)), 2)
+        est_monthly_debt = round(perf_pmt + delinq_pmt + wo_pmt, 2)
+        max_dpd = max(perf_dpd, delinq_dpd, wo_dpd, 0)
+
+        smart_scores = raw_payload.get("SMARTScores") or raw_payload.get("SMARTScore") or []
+        if isinstance(smart_scores, dict):
+            smart_scores = [smart_scores]
+
+        score_entry = smart_scores[0] if smart_scores else {}
+        raw_score = (
+            score_entry.get("GenericScore")
+            or score_entry.get("Score")
+            or score_entry.get("SMARTScore")
+            or raw_payload.get("GenericScore")
+        )
+        score = _safe_int(raw_score, default=None)
+        pop_segment = score_entry.get("PopulationSegment") or ("Thick" if score and score >= 100 else "Thin")
+
+        raw_factors = raw_payload.get("ScoreFactors") or []
+        factors: List[str] = []
+        for f in raw_factors:
+            if isinstance(f, dict):
+                narrative = f.get("ScoreFactorNarrative") or f.get("Description") or f.get("ScoreFactorType")
+                if narrative:
+                    factors.append(str(narrative))
+            elif isinstance(f, str) and f.strip():
+                factors.append(f.strip())
+
+        inquiries = raw_payload.get("Inquiries") or raw_payload.get("Enquiries") or []
+
+        worst_status = "00 - Performing (Zero Arrears)"
+        if wo_accounts:
+            worst_status = f"Written Off / Loss ({max_dpd} DPD)"
+        elif delinq_accounts or total_overdue > 0:
+            worst_status = f"Delinquent / Past Due ({max_dpd} DPD)"
+        elif not all_accounts:
+            worst_status = "No Active Tradelines"
+
+        band = cls.score_band(score)
+        grading = (
+            f"SMARTScore {band} ({pop_segment} File)"
+            if score is not None
+            else f"Thin File / No Hit ({pop_segment})"
+        )
+
+        return {
+            "mode": "LIVE_CREDIT_REGISTRY_V8",
+            "bureau_provider": "CreditRegistry Nigeria (AutoCred v8)",
+            "score_scale": 999,
+            "report_reference": raw_payload.get("TransactionID") or f"CR-NG-{generate_uuid()[:8].upper()}",
+            "registry_id": registry_id or score_entry.get("RegistryID"),
+            "report_date": utc_now().isoformat(),
+            "subject": {
+                "name": subject_name or "Verified Obligor",
+                "bvn": bvn,
+                "dob": None
+            },
+            "score": score,
+            "score_band": band,
+            "risk_grading": grading,
+            "factors": factors,
+            "summary": {
+                "total_active_loans": len(active_accounts),
+                "total_closed_loans": len(closed_accounts),
+                "total_outstanding_balance": total_outstanding,
+                "total_overdue_balance": total_overdue,
+                "worst_delinquency_status": worst_status,
+                "max_days_overdue": max_dpd,
+                "estimated_monthly_bureau_debt": est_monthly_debt,
+                "inquiries_last_90_days": len(inquiries)
+            },
+            "accounts": all_accounts,
+            "enquiries": inquiries
+        }
+
+    @classmethod
+    def _build_sandbox_report(
+        cls,
+        bvn: str,
+        subject_name: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Deterministic CreditRegistry AutoCred v8 UAT Simulator:
+        - '999*': Subprime SMARTScore 485 + Delinquent NPL facility
+        - '888*': Fair SMARTScore 615 + Heavy undisclosed monthly obligations
+        - Default: Prime SMARTScore 748 + clean repayment history
+        """
+        clean_bvn = (bvn or "").strip()
+        if clean_bvn.startswith("999"):
+            raw_mock = {
+                "TransactionID": f"CR-TXN-SBX-{generate_uuid()[:6].upper()}",
+                "SMARTScores": [{"RegistryID": f"CR-{clean_bvn[:8]}", "GenericScore": 485, "PopulationSegment": "Thick"}],
+                "ScoreFactors": [
+                    {"ScoreFactorType": "Delinquency", "ScoreFactorNarrative": "Active delinquent loan obligation exceeding 120 days past due"},
+                    {"ScoreFactorType": "Inquiries", "ScoreFactorNarrative": "Multiple recent credit applications in 90 days"}
+                ],
+                "AccountData": {
+                    "DelinquentAccounts": [
+                        {
+                            "CreditorName": "Access Bank Plc",
+                            "Account_Type_Description": "Working Capital Overdraft",
+                            "Credit_Limit": 5_000_000.0,
+                            "Balance": 2_400_000.0,
+                            "Amount_Overdue": 1_850_000.0,
+                            "Minimum_Installment": 450_000.0,
+                            "Days_Overdue": 120,
+                            "Date_Opened": "2024-04-12",
+                            "Account_Status": "Non-Performing / Doubtful (120 DPD)"
+                        }
+                    ],
+                    "ClosedAccounts": [
+                        {
+                            "CreditorName": "Fidelity Bank Plc",
+                            "Account_Type_Description": "Term Loan",
+                            "Credit_Limit": 3_000_000.0,
+                            "Balance": 0.0,
+                            "Date_Opened": "2022-01-10",
+                            "Account_Status": "Closed"
+                        }
+                    ]
+                },
+                "Inquiries": [{"Date": "2026-11-15", "Subscriber": "Peer Lender Microfinance"}]
+            }
+        elif clean_bvn.startswith("888"):
+            raw_mock = {
+                "TransactionID": f"CR-TXN-SBX-{generate_uuid()[:6].upper()}",
+                "SMARTScores": [{"RegistryID": f"CR-{clean_bvn[:8]}", "GenericScore": 615, "PopulationSegment": "Thick"}],
+                "ScoreFactors": [{"ScoreFactorType": "Utilization", "ScoreFactorNarrative": "Elevated active facility debt burden across banks"}],
+                "AccountData": {
+                    "PerformingAccounts": [
+                        {
+                            "CreditorName": "Zenith Bank Plc",
+                            "Account_Type_Description": "Asset Lease Facility",
+                            "Credit_Limit": 9_500_000.0,
+                            "Balance": 6_400_000.0,
+                            "Minimum_Installment": 620_000.0,
+                            "Date_Opened": "2025-02-01",
+                            "Account_Status": "Performing"
+                        }
+                    ]
+                },
+                "Inquiries": []
+            }
+        else:
+            raw_mock = {
+                "TransactionID": f"CR-TXN-SBX-{generate_uuid()[:6].upper()}",
+                "SMARTScores": [{"RegistryID": f"CR-{clean_bvn[:8]}", "GenericScore": 748, "PopulationSegment": "Thick"}],
+                "ScoreFactors": [{"ScoreFactorType": "History", "ScoreFactorNarrative": "Consistent zero-arrears repayment track record on CreditRegistry"}],
+                "AccountData": {
+                    "PerformingAccounts": [
+                        {
+                            "CreditorName": "United Bank for Africa (UBA)",
+                            "Account_Type_Description": "Commercial Working Capital Line",
+                            "Credit_Limit": 15_000_000.0,
+                            "Balance": 3_120_000.0,
+                            "Minimum_Installment": 185_000.0,
+                            "Date_Opened": "2024-06-15",
+                            "Account_Status": "Performing"
+                        }
+                    ],
+                    "ClosedAccounts": [
+                        {
+                            "CreditorName": "Stanbic IBTC Bank",
+                            "Account_Type_Description": "Fleet Asset Finance",
+                            "Credit_Limit": 12_000_000.0,
+                            "Balance": 0.0,
+                            "Date_Opened": "2023-03-01",
+                            "Account_Status": "Closed / Liquidated"
+                        }
+                    ]
+                },
+                "Inquiries": []
+            }
+
+        normalized = cls.normalize_report_response(raw_mock, clean_bvn, subject_name, registry_id=f"CR-{clean_bvn[:8]}")
+        normalized["mode"] = "SANDBOX_CREDIT_REGISTRY_V8"
+        normalized["bureau_provider"] = "CreditRegistry Nigeria (AutoCred v8 Sandbox)"
+        return normalized
+
+    @classmethod
+    def fetch_subject_report(
+        cls,
+        bvn: str,
+        subject_name: Optional[str],
+        sandbox_mode: bool,
+        base_url: Optional[str] = None,
+        subscriber_id: Optional[str] = None,
+        email: Optional[str] = None,
+        password: Optional[str] = None,
+        enquiry_reason: Optional[str] = "BusinessCredit",
+        history_months: int = 24
+    ) -> Tuple[str, Dict[str, Any]]:
+        """
+        Executes a CreditRegistry AutoCred v8 lookup for a single individual (by 11-digit BVN).
+        Returns (outcome, report_dict) where outcome in {'OK', 'NO_HIT', 'PERMISSION_REQUIRED', 'FAILED'}.
+        """
+        clean_bvn = (bvn or "").strip()
+        if not clean_bvn or len(clean_bvn) not in (10, 11) or not clean_bvn.isdigit():
+            return "FAILED", {
+                "error": f"Valid 11-digit BVN is required for CreditRegistry lookup (received '{bvn}').",
+                "retryable": False
+            }
+
+        is_test_trigger = clean_bvn.startswith("999") or clean_bvn.startswith("888") or clean_bvn.startswith("000")
+        if clean_bvn.startswith("000"):
+            return "FAILED", {
+                "error": "Simulated CreditRegistry AutoCred v8 gateway timeout.",
+                "retryable": True,
+                "mode": "SANDBOX_CREDIT_REGISTRY_V8"
+            }
+
+        if sandbox_mode or is_test_trigger:
+            return "OK", cls._build_sandbox_report(clean_bvn, subject_name)
+
+        eff_sub_id = (subscriber_id or settings.CREDITREGISTRY_SUBSCRIBER_ID or "").strip()
+        eff_email = (email or settings.CREDITREGISTRY_EMAIL or "").strip()
+        eff_password = (password or settings.CREDITREGISTRY_PASSWORD or "").strip()
+        eff_base_url = normalize_creditregistry_base_url(base_url)
+        eff_reason = cls.normalize_enquiry_reason(enquiry_reason)
+
+        if not eff_sub_id or not eff_email or not eff_password:
+            return "PERMISSION_REQUIRED", {
+                "error": "CreditRegistry Agent Password / API Secret is not configured yet.",
+                "action_required": (
+                    f"Subscriber ID ({eff_sub_id or 'missing'}) & Email ({eff_email or 'missing'}) are ready — "
+                    "enter the CreditRegistry Agent Password in Platform Administration -> Credit Limits & Policy -> CreditRegistry Settings "
+                    "(or set CREDITREGISTRY_PASSWORD env variable), or enable Sandbox Mode for internal UAT."
+                ),
+                "retryable": True
+            }
+
+        session_code: Optional[str] = None
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                # Step 1: Login
+                login_res = client.post(
+                    f"{eff_base_url}/api/Login",
+                    json={
+                        "EmailAddress": eff_email,
+                        "SubscriberID": eff_sub_id,
+                        "Password": eff_password
+                    }
+                )
+                login_body = login_res.json() if login_res.content else {}
+                if login_res.status_code not in (200, 201) or not login_body.get("Success", False) or not login_body.get("SessionCode"):
+                    errs = "; ".join(str(e) for e in (login_body.get("Errors") or []))
+                    msg = errs or login_body.get("InfoMessage") or login_body.get("Message") or f"HTTP {login_res.status_code}"
+                    is_auth_err = login_res.status_code in (401, 403) or "password" in msg.lower() or "credential" in msg.lower() or "subscriber" in msg.lower()
+                    return ("PERMISSION_REQUIRED" if is_auth_err else "FAILED"), {
+                        "error": f"CreditRegistry Login failed: {msg}",
+                        "action_required": "Verify Subscriber ID, Agent Email, and Password under Platform Administration -> Credit Limits & Policy -> CreditRegistry Settings." if is_auth_err else None,
+                        "status_code": login_res.status_code,
+                        "retryable": True
+                    }
+
+                session_code = login_body["SessionCode"]
+
+                # Step 2: FindSummary by BVN
+                search_res = client.post(
+                    f"{eff_base_url}/api/FindSummary",
+                    json={
+                        "SessionCode": session_code,
+                        "CustomerQuery": clean_bvn,
+                        "GetNoMatchReport": "IfNoMatch",
+                        "MinRelevance": 0,
+                        "MaxRecords": 5,
+                        "EnquiryReason": eff_reason
+                    }
+                )
+                search_body = search_res.json() if search_res.content else {}
+                if search_res.status_code not in (200, 201) or not search_body.get("Success", False):
+                    errs = "; ".join(str(e) for e in (search_body.get("Errors") or []))
+                    msg = errs or search_body.get("InfoMessage") or f"HTTP {search_res.status_code}"
+                    return "FAILED", {
+                        "error": f"CreditRegistry FindSummary failed: {msg}",
+                        "status_code": search_res.status_code,
+                        "retryable": True
+                    }
+
+                matches = search_body.get("SearchResult") or []
+                if not matches:
+                    return "NO_HIT", {
+                        "mode": "LIVE_CREDIT_REGISTRY_V8",
+                        "bureau_provider": "CreditRegistry Nigeria (AutoCred v8)",
+                        "score_scale": 999,
+                        "report_reference": search_body.get("TransactionID") or f"CR-NOHIT-{generate_uuid()[:8].upper()}",
+                        "report_date": utc_now().isoformat(),
+                        "subject": {"name": subject_name, "bvn": clean_bvn},
+                        "score": None,
+                        "score_band": "NO_HIT",
+                        "risk_grading": "Thin File / No Bureau History",
+                        "factors": ["No matching borrower profile found in CreditRegistry for the supplied BVN."],
+                        "summary": {
+                            "total_active_loans": 0,
+                            "total_closed_loans": 0,
+                            "total_outstanding_balance": 0.0,
+                            "total_overdue_balance": 0.0,
+                            "worst_delinquency_status": "No Hit",
+                            "max_days_overdue": 0,
+                            "estimated_monthly_bureau_debt": 0.0,
+                            "inquiries_last_90_days": 0
+                        },
+                        "accounts": [],
+                        "enquiries": []
+                    }
+
+                # Pick highest relevance match
+                best_match = max(matches, key=lambda m: _safe_float(m.get("Relevance"), 0.0))
+                registry_id = str(best_match.get("RegistryID") or "").strip()
+                matched_name = best_match.get("Name") or subject_name
+
+                if not registry_id:
+                    return "NO_HIT", {
+                        "mode": "LIVE_CREDIT_REGISTRY_V8",
+                        "bureau_provider": "CreditRegistry Nigeria (AutoCred v8)",
+                        "score_scale": 999,
+                        "report_reference": search_body.get("TransactionID") or f"CR-NOHIT-{generate_uuid()[:8].upper()}",
+                        "report_date": utc_now().isoformat(),
+                        "subject": {"name": matched_name, "bvn": clean_bvn},
+                        "score": None,
+                        "score_band": "NO_HIT",
+                        "risk_grading": "No RegistryID returned",
+                        "factors": [],
+                        "summary": {
+                            "total_active_loans": 0,
+                            "total_closed_loans": 0,
+                            "total_outstanding_balance": 0.0,
+                            "total_overdue_balance": 0.0,
+                            "worst_delinquency_status": "No Hit",
+                            "max_days_overdue": 0,
+                            "estimated_monthly_bureau_debt": 0.0,
+                            "inquiries_last_90_days": 0
+                        },
+                        "accounts": [],
+                        "enquiries": []
+                    }
+
+                # Step 3: GetReport203 (fallback to GetReport201 if product 8203 isn't subscribed)
+                report_payload = {
+                    "SessionCode": session_code,
+                    "CustomerRegistryIDList": [registry_id],
+                    "EnquiryReason": eff_reason,
+                    "HistoryLengthInMonths": int(history_months or 24)
+                }
+                report_body: Dict[str, Any] = {}
+                last_err = ""
+                report_ok = False
+                for endpoint in ("GetReport203", "GetReport201"):
+                    rep_res = client.post(f"{eff_base_url}/api/{endpoint}", json=report_payload)
+                    body_candidate = rep_res.json() if rep_res.content else {}
+                    if rep_res.status_code in (200, 201) and body_candidate.get("Success", False):
+                        report_body = body_candidate
+                        report_ok = True
+                        break
+                    errs = "; ".join(str(e) for e in (body_candidate.get("Errors") or []))
+                    last_err = f"{endpoint}: {errs or body_candidate.get('InfoMessage') or f'HTTP {rep_res.status_code}'}"
+
+                if not report_ok:
+                    is_perm = "subscribe" in last_err.lower() or "permission" in last_err.lower() or "authorized" in last_err.lower()
+                    return ("PERMISSION_REQUIRED" if is_perm else "FAILED"), {
+                        "error": f"CreditRegistry report pull failed ({last_err})",
+                        "action_required": "Confirm CreditRegistry product subscription (GetReport203 / GetReport201) and unit balance on Opticom's subscriber account." if is_perm else None,
+                        "retryable": True
+                    }
+
+                return "OK", cls.normalize_report_response(
+                    report_body,
+                    clean_bvn,
+                    subject_name=matched_name,
+                    registry_id=registry_id
+                )
+
+        except httpx.RequestError as exc:
+            return "FAILED", {
+                "error": f"CreditRegistry connection failure: {str(exc)}",
+                "retryable": True
+            }
+        finally:
+            if session_code:
+                try:
+                    with httpx.Client(timeout=8.0) as cleanup_client:
+                        cleanup_client.post(
+                            f"{eff_base_url}/api/Logout",
+                            json={"SessionCode": session_code}
+                        )
+                except Exception:
+                    pass
