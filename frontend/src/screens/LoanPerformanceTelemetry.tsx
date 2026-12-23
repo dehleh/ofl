@@ -738,7 +738,7 @@ export const LoanPerformanceTelemetry: React.FC<LoanPerformanceTelemetryProps> =
                       )}
                     </div>
                   ) : (
-                    <div>No funded facilities in Disbursed / Monitoring state yet. Facilities automatically initialize here upon Treasury LOAN-DISC disbursement.</div>
+                    <div>No funded facilities in Disbursed / Monitoring state yet. Facilities appear here after Treasury confirms a manual disbursement in OFL.</div>
                   )}
                 </td>
               </tr>
@@ -1165,7 +1165,7 @@ export const LoanPerformanceTelemetry: React.FC<LoanPerformanceTelemetryProps> =
                       <div><strong>Applicant:</strong> {selectedLoan.borrower_name}</div>
                       <div><strong>Email:</strong> {selectedLoan.borrower_email || 'N/A'}</div>
                       <div><strong>Phone:</strong> {selectedLoan.borrower_phone || 'N/A'}</div>
-                      <div><strong>LOAN-DISC / Disb. Ref:</strong> <span style={{ fontFamily: 'monospace' }}>{selectedLoan.disbursement_reference || selectedLoan.facility_number}</span></div>
+                      <div><strong>Disbursement Ref:</strong> <span style={{ fontFamily: 'monospace' }}>{selectedLoan.disbursement_reference || selectedLoan.facility_number}</span></div>
                     </div>
 
                     <div style={{ background: 'var(--bg-card)', padding: '0.95rem', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '0.8rem' }}>

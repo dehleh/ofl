@@ -56,7 +56,7 @@ export const ROLE_QUEUE_LABELS: Record<string, string> = {
   MD: 'MD Sanctions Queue (≤₦20M)',
   BCC: 'BCC Board Sanctions (>₦20M)',
   OPERATIONS: 'Operations Work Queue',
-  TREASURY: 'Disbursement & LOAN-DISC Queue',
+  TREASURY: 'Manual Disbursement Queue',
   AUDITOR: 'Inspection Work Queue'
 };
 

@@ -67,7 +67,7 @@ export const AuditTelemetry: React.FC = () => {
           <div className="metric-value" style={{ color: 'var(--color-success)' }}>
             ₦{(overview?.total_disbursed_value_ngn || 0).toLocaleString()}
           </div>
-          <div className="metric-footer">Reconciled in NAV & LOAN-DISC</div>
+          <div className="metric-footer">Manual Treasury confirmations recorded in OFL</div>
         </div>
 
         <div className="metric-card">

@@ -7,8 +7,8 @@ import {
 } from 'lucide-react';
 import {
   fetchCaseWorkspace, generateAICam, updateCam, submitApprovalDecision,
-  generateOffer, takeOfferAction, updateCondition, confirmNavDisbursement,
-  executeOneClickLoandiscDisbursement, syncLoanDisc, raiseException, triggerYouverifyKyc,
+  generateOffer, takeOfferAction, updateCondition, confirmManualDisbursement,
+  raiseException, triggerYouverifyKyc,
   pullCreditBureauReport,
   fetchCaseFees, updateCaseFees, calculateCaseFeesPreview,
   fetchSingleLoanPerformance, recordLoanRepayment, simulateLoanPerformanceStatus,
@@ -85,8 +85,6 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
   }, []);
 
   // Treasury Form State
-  const [navReference, setNavReference] = useState('');
-  const [navEvidence, setNavEvidence] = useState('');
 
   // Selected CAM version for editing/viewing
   const [selectedCamIndex, setSelectedCamIndex] = useState(0);
@@ -101,7 +99,8 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
   // Youverify Verification & Credit Bureau State
   const [kycLoading, setKycLoading] = useState(false);
   const [bureauLoading, setBureauLoading] = useState(false);
-  const [bureauConsent, setBureauConsent] = useState(true);
+  const [bureauConsent, setBureauConsent] = useState(false);
+  const [guarantorBureauConsent, setGuarantorBureauConsent] = useState(false);
   const [guarantorBvnOverride, setGuarantorBvnOverride] = useState('');
 
   // Post-Approval Legal Documents State
@@ -214,6 +213,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
         bvn: workspace.customer?.bvn || undefined,
         guarantor_bvn: guarantorBvnOverride.trim() || undefined,
         consent_confirmed: bureauConsent,
+        guarantor_consent_confirmed: guarantorBureauConsent,
         force_refresh: forceRefresh,
         actor: `${currentPersona} Officer`
       });
@@ -226,7 +226,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
         const bScore = res.bureau_report?.score;
         setMessageBanner({
           type: res.status === 'FLAGGED' ? 'error' : 'success',
-          text: `CRC Credit Bureau Report (${res.status}): Score ${bScore ?? 'NO-HIT'}/850 • Ref: ${res.provider_ref}${res.cached ? ' (Cached)' : ''}`
+          text: `Credit Bureau Report (${res.status}): Score ${bScore ?? 'NO-HIT'}/${res.bureau_report?.score_scale ?? '—'} • Ref: ${res.provider_ref}${res.cached ? ' (Cached)' : ''}`
         });
       }
       await loadWorkspace();
@@ -474,46 +474,15 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
   const handleOneClickDisburse = async () => {
     setActionLoading(true);
     try {
-      const res = await executeOneClickLoandiscDisbursement(caseData.id, `${currentPersona} Treasury Officer`);
-      setMessageBanner({ type: 'success', text: res.message || 'Facility successfully disbursed and booked into LOAN-DISC!' });
+      const res = await confirmManualDisbursement(caseData.id, {
+        amount: activeOffer?.approved_amount || application.amount,
+        confirmation_evidence: 'Treasury confirmed funds were manually disbursed in OFL.',
+        actor: `${currentPersona} Treasury Officer`,
+      });
+      setMessageBanner({ type: 'success', text: res.message || 'Disbursement recorded and monitoring activated.' });
       await loadWorkspace();
     } catch (err: any) {
       setMessageBanner({ type: 'error', text: err.detail || err.message || 'Disbursement execution failed' });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleConfirmTreasuryNav = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!navReference) return;
-    setActionLoading(true);
-    try {
-      const res = await confirmNavDisbursement(caseData.id, {
-        nav_reference: navReference,
-        amount: application.amount,
-        confirmation_evidence: navEvidence || 'Bank transfer advice evidenced from NAV General Ledger.',
-        actor: `${currentPersona} Treasury Officer`
-      });
-      setMessageBanner({ type: 'success', text: res.message });
-      setNavReference('');
-      setNavEvidence('');
-      await loadWorkspace();
-    } catch (err: any) {
-      setMessageBanner({ type: 'error', text: err.detail || err.message });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleSyncLoanDiscClick = async () => {
-    setActionLoading(true);
-    try {
-      const res = await syncLoanDisc(caseData.id);
-      setMessageBanner({ type: 'success', text: res.message });
-      await loadWorkspace();
-    } catch (err: any) {
-      setMessageBanner({ type: 'error', text: err.detail || err.message });
     } finally {
       setActionLoading(false);
     }
@@ -809,7 +778,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
         )}
         {isWorkspaceTabPermitted('TREASURY') && (
           <button className={`nav-item ${activeTab === 'TREASURY' ? 'active' : ''}`} onClick={() => setActiveTab('TREASURY')}>
-            6. Treasury LOAN-DISC
+            6. Treasury Disbursement
           </button>
         )}
         {isWorkspaceTabPermitted('EXCEPTIONS') && (
@@ -1006,7 +975,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
               <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.75rem', fontSize: '0.75rem' }}>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: 'var(--text-secondary)' }}>
                   <input type="checkbox" checked={bureauConsent} onChange={(e) => setBureauConsent(e.target.checked)} />
-                  NDPA Credit Enquiry Consent Confirmed
+                  Applicant credit enquiry consent confirmed
                 </label>
                 <input
                   type="text"
@@ -1016,6 +985,10 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                   className="form-input"
                   style={{ maxWidth: '230px', fontSize: '0.75rem', padding: '4px 8px' }}
                 />
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: 'var(--text-secondary)' }}>
+                  <input type="checkbox" checked={guarantorBureauConsent} onChange={(e) => setGuarantorBureauConsent(e.target.checked)} />
+                  Guarantor credit enquiry consent confirmed
+                </label>
               </div>
 
               {!latest_credit_bureau ? (
@@ -2272,21 +2245,21 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
         </div>
       )}
 
-      {/* TAB 6: TREASURY & LOAN-DISC */}
+      {/* TAB 6: TREASURY DISBURSEMENT */}
       {activeTab === 'TREASURY' && (
         <div style={{ width: '100%' }}>
           <div className="glass-panel" style={{ padding: '2rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '1rem' }}>
               <div>
                 <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--brand-cerulean)', fontFamily: 'var(--font-display)' }}>
-                  LOAN-DISC Core Banking &amp; Facility Booking
+                  Manual Treasury Disbursement
                 </h3>
                 <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-                  Opticom's primary Loan Management System (LMS). Books approved commercial facilities, generates amortization schedules, and tracks loan servicing.
+                  Record the completed payment after Treasury has manually disbursed the approved facility. This starts post-disbursement monitoring in OFL.
                 </p>
               </div>
               <span className="status-pill pill-cyan" style={{ fontSize: '0.72rem' }}>
-                SOLE CORE LMS
+                MANUAL CONFIRMATION
               </span>
             </div>
 
@@ -2329,7 +2302,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
               </div>
             </div>
 
-            {disbursements.length > 0 && (disbursements[0].status === 'RECONCILED' || caseData.state === 'Disbursed / Monitoring') ? (
+            {disbursements.length > 0 && (['CONFIRMED', 'RECONCILED'].includes(disbursements[0].status) && caseData.state === 'Disbursed/Monitoring') ? (
               <div style={{
                 padding: '1.75rem',
                 borderRadius: 'var(--radius-md)',
@@ -2339,21 +2312,21 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
               }}>
                 <CheckCircle size={36} color="#059669" style={{ margin: '0 auto 0.75rem auto' }} />
                 <h4 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#065f46', marginBottom: '0.35rem' }}>
-                  Facility Successfully Booked &amp; Active in LOAN-DISC
+                  Disbursement Confirmed &amp; Monitoring Active
                 </h4>
                 <p style={{ fontSize: '0.85rem', color: '#047857', maxWidth: '500px', margin: '0 auto 1.25rem auto' }}>
-                  Amortization schedule created, disbursement advice dispatched to borrower, and active portfolio monitoring initiated.
+                  OFL recorded the manual Treasury confirmation, created the repayment schedule, and started portfolio monitoring.
                 </p>
                 <div style={{ display: 'inline-flex', gap: '1.5rem', background: '#ffffff', padding: '0.75rem 1.5rem', borderRadius: '8px', border: '1px solid #d1fae5' }}>
                   <div>
-                    <span style={{ fontSize: '0.72rem', color: '#64748b', display: 'block' }}>LOAN-DISC Facility ID</span>
+                    <span style={{ fontSize: '0.72rem', color: '#64748b', display: 'block' }}>Disbursement Reference</span>
                     <strong style={{ fontSize: '1rem', color: '#0f172a', fontFamily: 'var(--font-mono)' }}>
-                      {disbursements[0].nav_reference || 'LD-ACTIVE-SERVICING'}
+                      {disbursements[0].nav_reference || 'Recorded in OFL'}
                     </strong>
                   </div>
                   <div>
                     <span style={{ fontSize: '0.72rem', color: '#64748b', display: 'block' }}>Servicing Status</span>
-                    <strong style={{ fontSize: '0.9rem', color: '#059669' }}>ACTIVE_SERVICING</strong>
+                    <strong style={{ fontSize: '0.9rem', color: '#059669' }}>MONITORING_ACTIVE</strong>
                   </div>
                 </div>
               </div>
@@ -2381,10 +2354,10 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                     </div>
                     <div>
                       <h4 style={{ fontSize: '1.05rem', fontWeight: 700, color: '#0f172a' }}>
-                        Automated 1-Click LOAN-DISC Disbursement
+                        Confirm Manual Disbursement
                       </h4>
                       <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                        Zero manual paperwork: Clicking records disbursement and LOAN-DISC automatically picks it up.
+                        Use this after funds have actually been sent to the borrower. OFL will then activate monitoring.
                       </div>
                     </div>
                   </div>
@@ -2410,12 +2383,8 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                       <strong style={{ color: '#0096cc', fontFamily: 'var(--font-mono)' }}>₦{application.amount.toLocaleString()}</strong>
                     </div>
                     <div>
-                      <span style={{ color: '#64748b', display: 'block', fontSize: '0.74rem' }}>Auto Voucher Ref</span>
-                      <strong style={{ color: '#0f172a', fontFamily: 'var(--font-mono)' }}>LD-DISB-{caseData.case_number}</strong>
-                    </div>
-                    <div>
-                      <span style={{ color: '#64748b', display: 'block', fontSize: '0.74rem' }}>Target Core LMS</span>
-                      <strong style={{ color: '#059669' }}>LOAN-DISC Servicing</strong>
+                      <span style={{ color: '#64748b', display: 'block', fontSize: '0.74rem' }}>OFL Tracking Reference</span>
+                      <strong style={{ color: '#0f172a', fontFamily: 'var(--font-mono)' }}>OFL-DISB-{caseData.case_number}</strong>
                     </div>
                   </div>
 
@@ -2438,17 +2407,17 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
                   >
                     {actionLoading ? (
                       <>
-                        <RefreshCw size={18} className="spin" /> Recording Disbursement &amp; Syncing to LOAN-DISC...
+                        <RefreshCw size={18} className="spin" /> Recording Disbursement &amp; Starting Monitoring...
                       </>
                     ) : (
                       <>
-                        <Zap size={18} /> Record Disbursement &amp; Sync to LOAN-DISC (1-Click)
+                        <Zap size={18} /> Confirm Disbursement &amp; Start Monitoring
                       </>
                     )}
                   </button>
 
                   <div style={{ textAlign: 'center', marginTop: '0.75rem', fontSize: '0.74rem', color: '#64748b' }}>
-                    ⚡ Automates voucher recording, schedule generation, borrower SMS dispatch, and LOAN-DISC portfolio ingestion.
+                    This records Treasury's confirmation in OFL and initializes the repayment schedule and monitoring record.
                   </div>
                 </div>
               </div>
@@ -2611,7 +2580,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({ caseId, currentPer
               <Clock size={32} style={{ margin: '0 auto 0.75rem', opacity: 0.5 }} />
               <div>No active loan performance telemetry initialized yet.</div>
               <div style={{ fontSize: '0.8rem', marginTop: '4px' }}>
-                Telemetry automatically activates when this facility completes Treasury disbursement and LOAN-DISC booking.
+                Telemetry automatically activates after Treasury confirms that funds were disbursed.
               </div>
             </div>
           ) : (

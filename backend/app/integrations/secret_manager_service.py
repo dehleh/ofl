@@ -70,8 +70,6 @@ class GCPSecretManagerService:
             ("GCS_BUCKET_NAME", settings.GCS_BUCKET_NAME),
             ("DATABASE_URL", "CONFIGURED"),
             ("YOUVERIFY_API_KEY", "MOCK_ACTIVE" if settings.MOCK_YOUVERIFY_SANDBOX else "CONFIGURED"),
-            ("NAV_INTEGRATION_KEY", "MOCK_ACTIVE" if settings.MOCK_NAV_INTEGRATION else "CONFIGURED"),
-            ("LOANDISC_API_TOKEN", "MOCK_ACTIVE" if settings.MOCK_LOANDISC_INTEGRATION else "CONFIGURED"),
         ]
 
         return {

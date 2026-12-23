@@ -129,7 +129,7 @@ def test_subprime_npl_and_undisclosed_debt_flags_and_caching(db_session: Session
         with patch("app.core.config_manager.ConfigManager.get_config_value", return_value=yv_cfg):
             res = client.post(
                 f"/api/v1/cases/{case.id}/credit-bureau/pull",
-                json={"consent_confirmed": True, "actor": "Credit Analyst"}
+                json={"consent_confirmed": True, "guarantor_consent_confirmed": True, "actor": "Credit Analyst"}
             )
             assert res.status_code == 200
             data = res.json()
@@ -148,7 +148,7 @@ def test_subprime_npl_and_undisclosed_debt_flags_and_caching(db_session: Session
             # Second call without force_refresh returns cached pull without inserting a second KYCCheck
             res_cached = client.post(
                 f"/api/v1/cases/{case.id}/credit-bureau/pull",
-                json={"consent_confirmed": True, "force_refresh": False}
+                json={"consent_confirmed": True, "guarantor_consent_confirmed": True, "force_refresh": False}
             )
             assert res_cached.status_code == 200
             assert res_cached.json()["cached"] is True

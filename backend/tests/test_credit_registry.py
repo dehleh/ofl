@@ -2,8 +2,8 @@
 Test Suite: CreditRegistry Nigeria AutoCred API v8 Integration
 Validates:
 - Base URL normalization (stripping /index.html from Live Swagger URL)
-- Opticom subscriber defaults (Subscriber ID 735897735897476291, digital@opticomfinance.com)
-- Live AutoCred v8 Login -> FindSummary -> GetReport203 (+ GetReport201 fallback) -> Logout flow
+- Server-side credential configuration and Opticom AutoCred v8 settings
+- Live AutoCred v8 Login -> FindSummary -> correlated GetReport203 -> Logout flow
 - SMARTScore (100-999), PerformingAccounts, DelinquentAccounts, ClosedAccounts, ScoreFactors normalization
 - Missing Agent Password graceful PERMISSION_REQUIRED guidance & NO_HIT handling
 - End-to-end case pull, FinancialEngine policy flags, guarantor pull, and CAM embedding
@@ -113,18 +113,18 @@ def _cleanup_case(db: Session, case_id: str, app_id: str, cust_id: str):
 
 def test_base_url_normalization_and_defaults():
     assert (
-        normalize_creditregistry_base_url("https://api.creditregistry.com/nigeria/AutoCred/Live/v8/index.html")
-        == "https://api.creditregistry.com/nigeria/AutoCred/Live/v8"
+        normalize_creditregistry_base_url("https://api.creditregistry.com/nigeria/AutoCred/live/v8/index.html")
+        == "https://api.creditregistry.com/nigeria/AutoCred/live/v8"
     )
     assert (
-        normalize_creditregistry_base_url("https://api.creditregistry.com/nigeria/AutoCred/Live/v8/")
-        == "https://api.creditregistry.com/nigeria/AutoCred/Live/v8"
+        normalize_creditregistry_base_url("https://api.creditregistry.com/nigeria/AutoCred/live/v8/")
+        == "https://api.creditregistry.com/nigeria/AutoCred/live/v8"
     )
     db = SessionLocal()
     try:
         cfg = ConfigManager.get_config_value(db, "CREDIT_BUREAU_CONFIG") or {}
-        assert cfg.get("creditregistry_subscriber_id") == "735897735897476291"
-        assert cfg.get("creditregistry_email") == "digital@opticomfinance.com"
+        assert cfg.get("creditregistry_id_mode") == "correlated"
+        assert cfg.get("creditregistry_product") == 203
     finally:
         db.close()
 
@@ -135,9 +135,9 @@ def test_credit_registry_missing_password_returns_action_required(db_session: Se
         cr_cfg = {
             "provider": "CREDIT_REGISTRY",
             "sandbox_mode": False,
-            "creditregistry_base_url": "https://api.creditregistry.com/nigeria/AutoCred/Live/v8/index.html",
-            "creditregistry_subscriber_id": "735897735897476291",
-            "creditregistry_email": "digital@opticomfinance.com",
+            "creditregistry_base_url": "https://api.creditregistry.com/nigeria/AutoCred/live/v8/index.html",
+            "creditregistry_subscriber_id": "test-subscriber-id",
+            "creditregistry_email": "agent@example.invalid",
             "creditregistry_password": "",
             "min_acceptable_score": 600,
             "max_delinquency_days_allowed": 30,
@@ -153,8 +153,7 @@ def test_credit_registry_missing_password_returns_action_required(db_session: Se
             body = res.json()
             assert body["provider"] == "CREDIT_REGISTRY"
             assert body["status"] == "PERMISSION_REQUIRED"
-            assert "735897735897476291" in body["bureau_report"]["action_required"]
-            assert "digital@opticomfinance.com" in body["bureau_report"]["action_required"]
+            assert "server-side" in body["bureau_report"]["action_required"]
     finally:
         _cleanup_case(db_session, case.id, app_rec.id, cust.id)
 
@@ -165,12 +164,16 @@ def test_credit_registry_live_login_search_report_and_fallback(db_session: Sessi
         cr_cfg = {
             "provider": "CREDIT_REGISTRY",
             "sandbox_mode": False,
-            "creditregistry_base_url": "https://api.creditregistry.com/nigeria/AutoCred/Live/v8/index.html",
-            "creditregistry_subscriber_id": "735897735897476291",
-            "creditregistry_email": "digital@opticomfinance.com",
+            "creditregistry_base_url": "https://api.creditregistry.com/nigeria/AutoCred/live/v8/index.html",
+            "creditregistry_subscriber_id": "test-subscriber-id",
+            "creditregistry_email": "agent@example.invalid",
             "creditregistry_password": "secret-cr-password",
-            "creditregistry_enquiry_reason": "BusinessCredit",
-            "creditregistry_history_months": 24,
+            "creditregistry_product": 203,
+            "creditregistry_enquiry_reason": "PersonalLoan",
+            "creditregistry_history_months": 84,
+            "creditregistry_id_mode": "correlated",
+            "creditregistry_min_relevance": 80,
+            "creditregistry_max_records": 10,
             "min_acceptable_score": 600,
             "max_delinquency_days_allowed": 30,
             "auto_pull_guarantor": True,
@@ -188,8 +191,8 @@ def test_credit_registry_live_login_search_report_and_fallback(db_session: Sessi
         def _fake_post(url, json=None, **kwargs):
             called_urls.append((url, json))
             if url.endswith("/api/Login"):
-                assert json["SubscriberID"] == "735897735897476291"
-                assert json["EmailAddress"] == "digital@opticomfinance.com"
+                assert json["SubscriberID"] == "test-subscriber-id"
+                assert json["EmailAddress"] == "agent@example.invalid"
                 assert json["Password"] == "secret-cr-password"
                 return _make_res(200, {"Success": True, "SessionCode": "SESS-OPT-999"})
             if url.endswith("/api/FindSummary"):
@@ -197,14 +200,12 @@ def test_credit_registry_live_login_search_report_and_fallback(db_session: Sessi
                 return _make_res(200, {
                     "Success": True,
                     "TransactionID": "CR-FIND-001",
-                    "SearchResult": [{"Relevance": 100, "RegistryID": "REG-NG-777", "Name": "OPTICOM BORROWER LTD"}]
+                    "SearchResult": [{"Relevance": 100, "RegistryID": "REG-NG-777", "CorrelationID": "CORR-NG-777", "Name": "OPTICOM BORROWER LTD"}]
                 })
             if url.endswith("/api/GetReport203"):
-                # Simulate 203 unavailable on subscriber tier -> must fallback to GetReport201
-                return _make_res(200, {"Success": False, "Errors": ["Product 8203 not enabled"]})
-            if url.endswith("/api/GetReport201"):
-                assert json["CustomerRegistryIDList"] == ["REG-NG-777"]
-                assert json["EnquiryReason"] == "BusinessCredit"
+                assert json["CustomerRegistryIDList"] == ["CORR-NG-777"]
+                assert json["EnquiryReason"] == "PersonalLoan"
+                assert json["HistoryLengthInMonths"] == 84
                 return _make_res(200, {
                     "Success": True,
                     "TransactionID": "CR-RPT-8881",
@@ -246,7 +247,7 @@ def test_credit_registry_live_login_search_report_and_fallback(db_session: Sessi
 
             res = client.post(
                 f"/api/v1/cases/{case.id}/credit-bureau/pull",
-                json={"consent_confirmed": True, "force_refresh": True, "actor": "Credit Analyst"}
+                json={"consent_confirmed": True, "guarantor_consent_confirmed": True, "force_refresh": True, "actor": "Credit Analyst"}
             )
             assert res.status_code == 200
             data = res.json()

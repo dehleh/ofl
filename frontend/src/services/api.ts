@@ -201,6 +201,7 @@ export async function pullCreditBureauReport(
     bvn?: string;
     guarantor_bvn?: string;
     consent_confirmed?: boolean;
+    guarantor_consent_confirmed?: boolean;
     force_refresh?: boolean;
     actor?: string;
   } = {}
@@ -209,7 +210,8 @@ export async function pullCreditBureauReport(
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
-      consent_confirmed: true,
+      consent_confirmed: false,
+      guarantor_consent_confirmed: false,
       force_refresh: false,
       actor: 'Credit Analyst',
       ...payload
@@ -261,31 +263,11 @@ export async function updateCondition(caseId: string, conditionId: string, statu
   return res.json();
 }
 
-export async function executeOneClickLoandiscDisbursement(caseId: string, actor: string = 'Treasury Officer') {
-  const res = await fetch(`${API_BASE}/cases/${caseId}/treasury/disburse-loandisc`, {
-    method: 'POST',
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ actor })
-  });
-  const json = await res.json();
-  if (!res.ok) throw json;
-  return json;
-}
-
-export async function confirmNavDisbursement(caseId: string, data?: { nav_reference?: string; amount?: number; confirmation_evidence?: string; actor?: string }) {
+export async function confirmManualDisbursement(caseId: string, data?: { disbursement_reference?: string; amount?: number; confirmation_evidence?: string; actor?: string }) {
   const res = await fetch(`${API_BASE}/cases/${caseId}/treasury/confirm`, {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(data || {})
-  });
-  const json = await res.json();
-  if (!res.ok) throw json;
-  return json;
-}
-
-export async function syncLoanDisc(caseId: string) {
-  const res = await fetch(`${API_BASE}/cases/${caseId}/treasury/sync-loandisc`, {
-    method: 'POST'
   });
   const json = await res.json();
   if (!res.ok) throw json;

@@ -9,12 +9,17 @@ Integrates live Youverify v2 REST APIs with intelligent dual-mode fallback:
 Enforces manual KYC exception routing on mismatch (no automatic override).
 """
 import logging
+import base64
+import gzip
+import re
 from typing import Dict, Any, Tuple, Optional
 import httpx
 from sqlalchemy.orm import Session
-from ..models import KYCCheck, ExceptionItem, CreditCase, AuditEvent, CaseState
+from ..models import KYCCheck, Document, ExceptionItem, CreditCase, AuditEvent, CaseState
 from ..database import utc_now, generate_uuid
 from ..config import settings
+from .gcs_service import GoogleCloudStorageService
+from ..core.state_machine import TransitionService
 
 logger = logging.getLogger(__name__)
 
@@ -214,11 +219,22 @@ class YouverifyAdapter:
             KYCCheck.status == "PASSED"
         ).first()
         if existing:
+            if credit_case.state == CaseState.KYC_PENDING.value:
+                TransitionService.execute_transition(
+                    db=db,
+                    credit_case=credit_case,
+                    to_state=CaseState.ANALYST_REVIEW.value,
+                    actor=actor,
+                    role="KYC",
+                    reason="Previously passed KYC check confirmed; case routed to analyst review.",
+                    details={"provider_ref": existing.provider_ref}
+                )
             return True, {
                 "message": "KYC already verified.",
                 "provider_ref": existing.provider_ref,
                 "status": existing.status,
-                "summary": existing.result_summary
+                "summary": existing.result_summary,
+                "case_state": credit_case.state
             }
 
         # Check borrower name from case if not provided
@@ -302,11 +318,23 @@ class YouverifyAdapter:
         db.add(audit)
         db.commit()
         db.refresh(kyc_check)
+
+        if status == "PASSED" and credit_case.state == CaseState.KYC_PENDING.value:
+            TransitionService.execute_transition(
+                db=db,
+                credit_case=credit_case,
+                to_state=CaseState.ANALYST_REVIEW.value,
+                actor=actor,
+                role="KYC",
+                reason="Identity verification passed; case routed to analyst review.",
+                details={"provider_ref": provider_ref}
+            )
         
         return (status == "PASSED"), {
             "provider_ref": provider_ref,
             "status": status,
-            "summary": summary
+            "summary": summary,
+            "case_state": credit_case.state
         }
 
     @classmethod
@@ -1097,7 +1125,8 @@ class YouverifyAdapter:
         credit_case: CreditCase,
         bvn: Optional[str] = None,
         guarantor_bvn: Optional[str] = None,
-        consent_confirmed: bool = True,
+        consent_confirmed: bool = False,
+        guarantor_consent_confirmed: bool = False,
         force_refresh: bool = False,
         actor: str = "Credit Analyst"
     ) -> Tuple[bool, Dict[str, Any]]:
@@ -1134,7 +1163,10 @@ class YouverifyAdapter:
                 .order_by(KYCCheck.created_at.desc())
                 .first()
             )
-            if cached:
+            cached_report = cached.result_summary if cached and isinstance(cached.result_summary, dict) else {}
+            cached_guarantor = cached_report.get("guarantor_bureau") or {}
+            # A prior borrower-only report cannot satisfy a newly confirmed guarantor enquiry.
+            if cached and (not guarantor_consent_confirmed or cached_guarantor.get("checked")):
                 return (cached.status in ["PASSED", "WARNING"]), {
                     "cached": True,
                     "provider": cached.provider,
@@ -1167,8 +1199,12 @@ class YouverifyAdapter:
                     subscriber_id=bureau_cfg.get("creditregistry_subscriber_id"),
                     email=bureau_cfg.get("creditregistry_email"),
                     password=bureau_cfg.get("creditregistry_password"),
-                    enquiry_reason=bureau_cfg.get("creditregistry_enquiry_reason") or "BusinessCredit",
-                    history_months=int(bureau_cfg.get("creditregistry_history_months", 24) or 24)
+                    product=int(bureau_cfg.get("creditregistry_product", settings.CREDITREGISTRY_PRODUCT) or settings.CREDITREGISTRY_PRODUCT),
+                    enquiry_reason=bureau_cfg.get("creditregistry_enquiry_reason") or settings.CREDITREGISTRY_ENQUIRY_REASON,
+                    history_months=int(bureau_cfg.get("creditregistry_history_months", settings.CREDITREGISTRY_HISTORY_MONTHS) or settings.CREDITREGISTRY_HISTORY_MONTHS),
+                    id_mode=bureau_cfg.get("creditregistry_id_mode") or settings.CREDITREGISTRY_ID_MODE,
+                    min_relevance=int(bureau_cfg.get("creditregistry_min_relevance", settings.CREDITREGISTRY_MIN_RELEVANCE)),
+                    max_records=int(bureau_cfg.get("creditregistry_max_records", settings.CREDITREGISTRY_MAX_RECORDS))
                 )
             return cls._fetch_single_subject_bureau(
                 bvn=subj_bvn,
@@ -1216,7 +1252,12 @@ class YouverifyAdapter:
 
         # Pull guarantor bureau report if enabled and different BVN supplied
         guarantor_summary: Dict[str, Any] = {"checked": False}
-        if auto_pull_guarantor and target_guarantor_bvn and target_guarantor_bvn != target_bvn:
+        if (
+            auto_pull_guarantor
+            and guarantor_consent_confirmed
+            and target_guarantor_bvn
+            and target_guarantor_bvn != target_bvn
+        ):
             guarantor_sandbox = sandbox_mode or str(report.get("mode", "")).startswith("SANDBOX_")
             g_outcome, g_report = _fetch_subject(target_guarantor_bvn, target_guarantor_name, guarantor_sandbox)
             if g_outcome in ("OK", "NO_HIT"):
@@ -1240,10 +1281,70 @@ class YouverifyAdapter:
             "actor": actor,
             "timestamp": utc_now().isoformat()
         }
+        report["guarantor_consent_recorded"] = {
+            "granted": bool(guarantor_consent_confirmed),
+            "actor": actor if guarantor_consent_confirmed else None,
+            "timestamp": utc_now().isoformat() if guarantor_consent_confirmed else None,
+            "report_checked": bool(guarantor_summary.get("checked"))
+        }
         report["policy_thresholds"] = {
             "min_acceptable_score": min_score,
             "max_delinquency_days_allowed": max_dpd_allowed
         }
+
+        # Keep the provider's original report as a private case document; do not
+        # leave the base64 payload in the bureau JSON returned to the workspace.
+        provider_pdf_b64 = report.pop("_provider_pdf_content", None)
+        if provider_pdf_b64:
+            try:
+                provider_pdf = base64.b64decode(provider_pdf_b64, validate=True)
+                if provider_pdf.startswith(b"\x1f\x8b"):
+                    provider_pdf = gzip.decompress(provider_pdf)
+                if not provider_pdf.startswith(b"%PDF"):
+                    raise ValueError("CreditRegistry report payload was not a PDF")
+                provider_metadata = report.get("provider_report_metadata") or {}
+                filename = re.sub(
+                    r"[^A-Za-z0-9._-]+", "_", str(provider_metadata.get("file_name") or "CreditRegistry_Report.pdf")
+                ).strip("._") or "CreditRegistry_Report.pdf"
+                if not filename.lower().endswith(".pdf"):
+                    filename += ".pdf"
+                storage = GoogleCloudStorageService.upload_document(
+                    case_id=credit_case.id,
+                    document_type="CREDIT_BUREAU_REPORT",
+                    filename=f"{provider_ref}_{filename}",
+                    content_bytes=provider_pdf,
+                    content_type="application/pdf"
+                )
+                report_doc = Document(
+                    case_id=credit_case.id,
+                    document_type="CREDIT_BUREAU_REPORT",
+                    object_key=storage["blob_path"],
+                    checksum=storage["checksum"],
+                    original_filename=filename,
+                    content_summary=f"CreditRegistry AutoCred report {provider_metadata.get('report_no') or report.get('transaction_id') or ''}".strip(),
+                    analysis_results={
+                        "provider": report.get("bureau_provider"),
+                        "transaction_id": report.get("transaction_id"),
+                        "report_no": provider_metadata.get("report_no"),
+                        "storage_backend": storage["storage_backend"],
+                        "size_bytes": storage["size_bytes"]
+                    }
+                )
+                db.add(report_doc)
+                db.flush()
+                report["provider_report_document"] = {
+                    "document_id": report_doc.id,
+                    "file_name": filename,
+                    "checksum": storage["checksum"],
+                    "storage_backend": storage["storage_backend"]
+                }
+            except Exception as exc:
+                logger.exception("Could not persist CreditRegistry report PDF for case %s", credit_case.case_number)
+                report["provider_report_document"] = {
+                    "status": "PERSISTENCE_FAILED",
+                    "error": "Could not persist the CreditRegistry PDF into private case storage."
+                }
+        report.pop("_provider_pdf_content", None)
 
         score = report.get("score")
         b_summary = report.get("summary") or {}
@@ -1281,7 +1382,8 @@ class YouverifyAdapter:
                 "score": score,
                 "score_band": report.get("score_band"),
                 "overdue_balance": overdue,
-                "guarantor_checked": guarantor_summary.get("checked", False)
+                "guarantor_checked": guarantor_summary.get("checked", False),
+                "guarantor_consent_confirmed": bool(guarantor_consent_confirmed)
             }
         ))
         db.commit()

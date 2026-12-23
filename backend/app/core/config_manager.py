@@ -178,12 +178,16 @@ DEFAULT_CONFIGS: Dict[str, Dict[str, Any]] = {
             "sandbox_mode": getattr(settings, "MOCK_YOUVERIFY_SANDBOX", False),
             "preferred_bureau": "creditregistry",
             "enquiry_reason": "borrower_existing_credit",
-            "creditregistry_base_url": getattr(settings, "CREDITREGISTRY_API_URL", "https://api.creditregistry.com/nigeria/AutoCred/Live/v8"),
-            "creditregistry_subscriber_id": getattr(settings, "CREDITREGISTRY_SUBSCRIBER_ID", "735897735897476291"),
-            "creditregistry_email": getattr(settings, "CREDITREGISTRY_EMAIL", "digital@opticomfinance.com"),
+            "creditregistry_base_url": getattr(settings, "CREDITREGISTRY_API_URL", "https://api.creditregistry.com/nigeria/AutoCred/live/v8"),
+            "creditregistry_subscriber_id": getattr(settings, "CREDITREGISTRY_SUBSCRIBER_ID", ""),
+            "creditregistry_email": getattr(settings, "CREDITREGISTRY_EMAIL", ""),
             "creditregistry_password": getattr(settings, "CREDITREGISTRY_PASSWORD", ""),
-            "creditregistry_enquiry_reason": "BusinessCredit",
-            "creditregistry_history_months": 24,
+            "creditregistry_product": getattr(settings, "CREDITREGISTRY_PRODUCT", 203),
+            "creditregistry_enquiry_reason": getattr(settings, "CREDITREGISTRY_ENQUIRY_REASON", "PersonalLoan"),
+            "creditregistry_history_months": getattr(settings, "CREDITREGISTRY_HISTORY_MONTHS", 84),
+            "creditregistry_min_relevance": getattr(settings, "CREDITREGISTRY_MIN_RELEVANCE", 80),
+            "creditregistry_max_records": getattr(settings, "CREDITREGISTRY_MAX_RECORDS", 10),
+            "creditregistry_id_mode": getattr(settings, "CREDITREGISTRY_ID_MODE", "correlated"),
             "min_acceptable_score": 600,  # CreditRegistry SMARTScore (100-999) / CRC FICO (300-850)
             "max_delinquency_days_allowed": 30,
             "auto_pull_guarantor": True,
@@ -203,7 +207,9 @@ SECRET_KEYS = {
     "besto_webhook_secret",
     "youverify_webhook_secret",
     "direct_crc_secret_key",
-    "creditregistry_password"
+    "creditregistry_password",
+    "creditregistry_subscriber_id",
+    "creditregistry_email"
 }
 
 class ConfigManager:
@@ -258,15 +264,26 @@ class ConfigManager:
                 elif key == "CREDIT_BUREAU_CONFIG" and isinstance(existing.value, dict):
                     val = dict(existing.value)
                     changed = False
-                    if "creditregistry_subscriber_id" not in val:
-                        # One-time upgrade of legacy seeded config to Opticom's primary CreditRegistry AutoCred v8 settings
-                        cr_defaults = DEFAULT_CONFIGS["CREDIT_BUREAU_CONFIG"]["value"]
-                        for cr_k, cr_v in cr_defaults.items():
-                            if cr_k not in val or cr_k == "provider":
-                                val[cr_k] = cr_v
-                        val["provider"] = "CREDIT_REGISTRY"
+                    cr_defaults = DEFAULT_CONFIGS["CREDIT_BUREAU_CONFIG"]["value"]
+                    for cr_k in (
+                        "creditregistry_base_url", "creditregistry_subscriber_id", "creditregistry_email",
+                        "creditregistry_password", "creditregistry_product", "creditregistry_enquiry_reason",
+                        "creditregistry_history_months", "creditregistry_min_relevance",
+                        "creditregistry_max_records", "creditregistry_id_mode"
+                    ):
+                        if cr_k not in val:
+                            val[cr_k] = cr_defaults[cr_k]
+                            changed = True
+                    if str(val.get("creditregistry_base_url") or "").endswith("/AutoCred/Live/v8"):
+                        val["creditregistry_base_url"] = cr_defaults["creditregistry_base_url"]
                         changed = True
-                    elif not val.get("creditregistry_password") and getattr(settings, "CREDITREGISTRY_PASSWORD", ""):
+                    if val.get("creditregistry_enquiry_reason") == "BusinessCredit":
+                        val["creditregistry_enquiry_reason"] = cr_defaults["creditregistry_enquiry_reason"]
+                        changed = True
+                    if val.get("creditregistry_history_months") == 24:
+                        val["creditregistry_history_months"] = cr_defaults["creditregistry_history_months"]
+                        changed = True
+                    if not val.get("creditregistry_password") and getattr(settings, "CREDITREGISTRY_PASSWORD", ""):
                         val["creditregistry_password"] = settings.CREDITREGISTRY_PASSWORD
                         changed = True
                     if changed:

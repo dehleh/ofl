@@ -402,7 +402,8 @@ def trigger_kyc_verification(
 class CreditBureauPullPayload(BaseModel):
     bvn: Optional[str] = None
     guarantor_bvn: Optional[str] = None
-    consent_confirmed: bool = True
+    consent_confirmed: bool = False
+    guarantor_consent_confirmed: bool = False
     force_refresh: bool = False
     actor: str = "Credit Analyst"
 
@@ -429,6 +430,7 @@ def pull_credit_bureau_endpoint(
         bvn=payload.bvn,
         guarantor_bvn=payload.guarantor_bvn,
         consent_confirmed=payload.consent_confirmed,
+        guarantor_consent_confirmed=payload.guarantor_consent_confirmed,
         force_refresh=payload.force_refresh,
         actor=payload.actor
     )

@@ -2,15 +2,12 @@
 CreditRegistry Nigeria AutoCred API v8 Integration Adapter
 ----------------------------------------------------------
 Direct integration for Opticom Finance House's primary credit bureau provider:
-  Base URL:      https://api.creditregistry.com/nigeria/AutoCred/Live/v8
-  Subscriber ID: 735897735897476291
-  Agent Email:   digital@opticomfinance.com
+  Base URL:      https://api.creditregistry.com/nigeria/AutoCred/live/v8
 
 Flow:
   1. POST /api/Login         -> obtain short-lived SessionCode
-  2. POST /api/FindSummary   -> resolve RegistryID by 11-digit BVN (or fallback query)
+  2. POST /api/FindSummary   -> resolve the best correlated match by 11-digit BVN
   3. POST /api/GetReport203  -> fetch AccountData + SMARTScore + ScoreFactors + PDF summary
-     (automatically falls back to POST /api/GetReport201 if product 8203 is unavailable)
   4. POST /api/Logout        -> clean session teardown in finally block
 """
 import logging
@@ -20,6 +17,7 @@ import httpx
 
 from ..config import settings
 from ..database import generate_uuid, utc_now
+from .secret_manager_service import GCPSecretManagerService
 
 logger = logging.getLogger("ofl.credit_registry")
 
@@ -55,10 +53,10 @@ def _safe_int(val: Any, default: Optional[int] = 0) -> Optional[int]:
 def normalize_creditregistry_base_url(url: Optional[str]) -> str:
     """
     Normalizes either the Swagger index URL
-    (https://api.creditregistry.com/nigeria/AutoCred/Live/v8/index.html)
+    (https://api.creditregistry.com/nigeria/AutoCred/live/v8/index.html)
     or bare API root URL into the clean AutoCred v8 API base URL.
     """
-    raw = (url or settings.CREDITREGISTRY_API_URL or "https://api.creditregistry.com/nigeria/AutoCred/Live/v8").strip()
+    raw = (url or settings.CREDITREGISTRY_API_URL or "https://api.creditregistry.com/nigeria/AutoCred/live/v8").strip()
     raw = re.sub(r"/index\.html/?$", "", raw, flags=re.IGNORECASE)
     raw = re.sub(r"/swagger.*$", "", raw, flags=re.IGNORECASE)
     return raw.rstrip("/")
@@ -79,15 +77,29 @@ class CreditRegistryAdapter:
         "BusinessCredit",
         "CreditCardApplication",
         "CreditReportOrderByOwner",
+        "Dispute",
+        "BankAccountApplication",
         "OverdraftAccountApplication",
         "AutoLoanOrLease",
         "MortgageCredit",
+        "EmploymentApplication",
         "EquipmentLoanOrLease",
+        "ApplianceCredit",
         "ExistingAccountMonitoring",
         "LineLimitReview",
         "HirePurchase",
+        "Insurance",
+        "MarketingOffer",
+        "ApartmentRental",
+        "CommercialPropertyRental",
+        "RegulatoryRequest",
+        "TelecomService",
+        "UtilityService",
         "SalaryAdvance",
         "DebtConsolidation",
+        "StudentLoan",
+        "HomeEquityLoan",
+        "Search",
     }
 
     @staticmethod
@@ -104,7 +116,7 @@ class CreditRegistryAdapter:
 
     @classmethod
     def normalize_enquiry_reason(cls, reason: Optional[str]) -> str:
-        val = (reason or "BusinessCredit").strip()
+        val = (reason or settings.CREDITREGISTRY_ENQUIRY_REASON or "PersonalLoan").strip()
         if val in cls.VALID_ENQUIRY_REASONS:
             return val
         mapping = {
@@ -114,7 +126,7 @@ class CreditRegistryAdapter:
             "personal": "PersonalLoan",
             "business": "BusinessCredit",
         }
-        return mapping.get(val.lower(), "BusinessCredit")
+        return mapping.get(val.lower(), settings.CREDITREGISTRY_ENQUIRY_REASON or "PersonalLoan")
 
     @staticmethod
     def _extract_dpd(acc: Dict[str, Any], is_delinquent_bucket: bool = False) -> int:
@@ -208,10 +220,12 @@ class CreditRegistryAdapter:
         raw_payload: Dict[str, Any],
         bvn: str,
         subject_name: Optional[str] = None,
-        registry_id: Optional[str] = None
+        registry_id: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+        id_mode: str = "correlated"
     ) -> Dict[str, Any]:
         """
-        Normalizes CreditRegistry AutoCred v8 GetReport203 / GetReport201 JSON payload
+        Normalizes CreditRegistry AutoCred v8 structured report JSON
         into Opticom's canonical bureau report dictionary.
         """
         account_data = raw_payload.get("AccountData") or {}
@@ -258,6 +272,11 @@ class CreditRegistryAdapter:
                 factors.append(f.strip())
 
         inquiries = raw_payload.get("Inquiries") or raw_payload.get("Enquiries") or []
+        provider_reports = raw_payload.get("Reports") or []
+        provider_pdf = next(
+            (item for item in provider_reports if isinstance(item, dict) and item.get("PDFContent")),
+            None
+        )
 
         worst_status = "00 - Performing (Zero Arrears)"
         if wo_accounts:
@@ -279,7 +298,16 @@ class CreditRegistryAdapter:
             "bureau_provider": "CreditRegistry Nigeria (AutoCred v8)",
             "score_scale": 999,
             "report_reference": raw_payload.get("TransactionID") or f"CR-NG-{generate_uuid()[:8].upper()}",
+            "transaction_id": raw_payload.get("TransactionID"),
             "registry_id": registry_id or score_entry.get("RegistryID"),
+            "correlation_id": correlation_id,
+            "report_id_mode": id_mode,
+            "provider_report_metadata": {
+                "report_no": provider_pdf.get("ReportNo") if provider_pdf else None,
+                "file_name": provider_pdf.get("FileName") if provider_pdf else None,
+                "pdf_available": bool(provider_pdf)
+            },
+            "_provider_pdf_content": provider_pdf.get("PDFContent") if provider_pdf else None,
             "report_date": utc_now().isoformat(),
             "subject": {
                 "name": subject_name or "Verified Obligor",
@@ -418,8 +446,12 @@ class CreditRegistryAdapter:
         subscriber_id: Optional[str] = None,
         email: Optional[str] = None,
         password: Optional[str] = None,
-        enquiry_reason: Optional[str] = "BusinessCredit",
-        history_months: int = 24
+        product: int = 0,
+        enquiry_reason: Optional[str] = None,
+        history_months: int = 0,
+        id_mode: Optional[str] = None,
+        min_relevance: Optional[int] = None,
+        max_records: Optional[int] = None
     ) -> Tuple[str, Dict[str, Any]]:
         """
         Executes a CreditRegistry AutoCred v8 lookup for a single individual (by 11-digit BVN).
@@ -443,24 +475,38 @@ class CreditRegistryAdapter:
         if sandbox_mode or is_test_trigger:
             return "OK", cls._build_sandbox_report(clean_bvn, subject_name)
 
-        eff_sub_id = (subscriber_id or settings.CREDITREGISTRY_SUBSCRIBER_ID or "").strip()
-        eff_email = (email or settings.CREDITREGISTRY_EMAIL or "").strip()
-        eff_password = (password or settings.CREDITREGISTRY_PASSWORD or "").strip()
+        eff_sub_id = (
+            GCPSecretManagerService.get_secret("CRED_REG_SUBID", settings.CREDITREGISTRY_SUBSCRIBER_ID)
+            or subscriber_id or settings.CREDITREGISTRY_SUBSCRIBER_ID or ""
+        ).strip()
+        eff_email = (
+            GCPSecretManagerService.get_secret("CRED_REG_EMAIL", settings.CREDITREGISTRY_EMAIL)
+            or email or settings.CREDITREGISTRY_EMAIL or ""
+        ).strip()
+        eff_password = (
+            GCPSecretManagerService.get_secret("CRED_REG_PWD", settings.CREDITREGISTRY_PASSWORD)
+            or password or settings.CREDITREGISTRY_PASSWORD or ""
+        ).strip()
+        eff_product = int(product or settings.CREDITREGISTRY_PRODUCT or 203)
         eff_base_url = normalize_creditregistry_base_url(base_url)
-        eff_reason = cls.normalize_enquiry_reason(enquiry_reason)
+        eff_reason = cls.normalize_enquiry_reason(enquiry_reason or settings.CREDITREGISTRY_ENQUIRY_REASON)
+        eff_history_months = max(1, int(history_months or settings.CREDITREGISTRY_HISTORY_MONTHS or 84))
+        eff_min_relevance = max(0, min(100, int(settings.CREDITREGISTRY_MIN_RELEVANCE if min_relevance is None else min_relevance)))
+        eff_max_records = max(1, int(settings.CREDITREGISTRY_MAX_RECORDS if max_records is None else max_records))
+        eff_id_mode = (id_mode or settings.CREDITREGISTRY_ID_MODE or "correlated").strip().lower()
+        if eff_id_mode not in {"correlated", "registryid"}:
+            eff_id_mode = "correlated"
 
         if not eff_sub_id or not eff_email or not eff_password:
             return "PERMISSION_REQUIRED", {
                 "error": "CreditRegistry Agent Password / API Secret is not configured yet.",
-                "action_required": (
-                    f"Subscriber ID ({eff_sub_id or 'missing'}) & Email ({eff_email or 'missing'}) are ready — "
-                    "enter the CreditRegistry Agent Password in Platform Administration -> Credit Limits & Policy -> CreditRegistry Settings "
-                    "(or set CREDITREGISTRY_PASSWORD env variable), or enable Sandbox Mode for internal UAT."
-                ),
+                "action_required": "Configure the CreditRegistry URL, Subscriber ID, Agent Email, and password in the server-side Credit Bureau settings (or corresponding CRED_REG_* environment variables), or enable Sandbox Mode for internal UAT.",
                 "retryable": True
             }
 
         session_code: Optional[str] = None
+        provider_transaction_ids: List[str] = []
+        result_report: Optional[Dict[str, Any]] = None
         try:
             with httpx.Client(timeout=30.0) as client:
                 # Step 1: Login
@@ -473,12 +519,16 @@ class CreditRegistryAdapter:
                     }
                 )
                 login_body = login_res.json() if login_res.content else {}
+                if login_body.get("TransactionID"):
+                    provider_transaction_ids.append(str(login_body["TransactionID"]))
                 if login_res.status_code not in (200, 201) or not login_body.get("Success", False) or not login_body.get("SessionCode"):
                     errs = "; ".join(str(e) for e in (login_body.get("Errors") or []))
                     msg = errs or login_body.get("InfoMessage") or login_body.get("Message") or f"HTTP {login_res.status_code}"
                     is_auth_err = login_res.status_code in (401, 403) or "password" in msg.lower() or "credential" in msg.lower() or "subscriber" in msg.lower()
                     return ("PERMISSION_REQUIRED" if is_auth_err else "FAILED"), {
                         "error": f"CreditRegistry Login failed: {msg}",
+                        "transaction_id": login_body.get("TransactionID"),
+                        "provider_transaction_ids": provider_transaction_ids,
                         "action_required": "Verify Subscriber ID, Agent Email, and Password under Platform Administration -> Credit Limits & Policy -> CreditRegistry Settings." if is_auth_err else None,
                         "status_code": login_res.status_code,
                         "retryable": True
@@ -492,18 +542,22 @@ class CreditRegistryAdapter:
                     json={
                         "SessionCode": session_code,
                         "CustomerQuery": clean_bvn,
-                        "GetNoMatchReport": "IfNoMatch",
-                        "MinRelevance": 0,
-                        "MaxRecords": 5,
+                        "GetNoMatchReport": "No",
+                        "MinRelevance": eff_min_relevance,
+                        "MaxRecords": eff_max_records,
                         "EnquiryReason": eff_reason
                     }
                 )
                 search_body = search_res.json() if search_res.content else {}
+                if search_body.get("TransactionID"):
+                    provider_transaction_ids.append(str(search_body["TransactionID"]))
                 if search_res.status_code not in (200, 201) or not search_body.get("Success", False):
                     errs = "; ".join(str(e) for e in (search_body.get("Errors") or []))
                     msg = errs or search_body.get("InfoMessage") or f"HTTP {search_res.status_code}"
                     return "FAILED", {
                         "error": f"CreditRegistry FindSummary failed: {msg}",
+                        "transaction_id": search_body.get("TransactionID"),
+                        "provider_transaction_ids": provider_transaction_ids,
                         "status_code": search_res.status_code,
                         "retryable": True
                     }
@@ -515,6 +569,8 @@ class CreditRegistryAdapter:
                         "bureau_provider": "CreditRegistry Nigeria (AutoCred v8)",
                         "score_scale": 999,
                         "report_reference": search_body.get("TransactionID") or f"CR-NOHIT-{generate_uuid()[:8].upper()}",
+                        "transaction_id": search_body.get("TransactionID"),
+                        "provider_transaction_ids": provider_transaction_ids,
                         "report_date": utc_now().isoformat(),
                         "subject": {"name": subject_name, "bvn": clean_bvn},
                         "score": None,
@@ -538,19 +594,23 @@ class CreditRegistryAdapter:
                 # Pick highest relevance match
                 best_match = max(matches, key=lambda m: _safe_float(m.get("Relevance"), 0.0))
                 registry_id = str(best_match.get("RegistryID") or "").strip()
+                correlation_id = str(best_match.get("CorrelationID") or "").strip()
                 matched_name = best_match.get("Name") or subject_name
 
-                if not registry_id:
+                report_match_id = correlation_id if eff_id_mode == "correlated" and correlation_id else registry_id
+                if not report_match_id:
                     return "NO_HIT", {
                         "mode": "LIVE_CREDIT_REGISTRY_V8",
                         "bureau_provider": "CreditRegistry Nigeria (AutoCred v8)",
                         "score_scale": 999,
                         "report_reference": search_body.get("TransactionID") or f"CR-NOHIT-{generate_uuid()[:8].upper()}",
+                        "transaction_id": search_body.get("TransactionID"),
+                        "provider_transaction_ids": provider_transaction_ids,
                         "report_date": utc_now().isoformat(),
                         "subject": {"name": matched_name, "bvn": clean_bvn},
                         "score": None,
                         "score_band": "NO_HIT",
-                        "risk_grading": "No RegistryID returned",
+                        "risk_grading": "No supported CreditRegistry match ID returned",
                         "factors": [],
                         "summary": {
                             "total_active_loans": 0,
@@ -566,40 +626,41 @@ class CreditRegistryAdapter:
                         "enquiries": []
                     }
 
-                # Step 3: GetReport203 (fallback to GetReport201 if product 8203 isn't subscribed)
+                # Opticom's subscription is confirmed for product 8203 (GetReport203).
                 report_payload = {
                     "SessionCode": session_code,
-                    "CustomerRegistryIDList": [registry_id],
+                    "CustomerRegistryIDList": [report_match_id],
                     "EnquiryReason": eff_reason,
-                    "HistoryLengthInMonths": int(history_months or 24)
+                    "HistoryLengthInMonths": eff_history_months
                 }
-                report_body: Dict[str, Any] = {}
-                last_err = ""
-                report_ok = False
-                for endpoint in ("GetReport203", "GetReport201"):
-                    rep_res = client.post(f"{eff_base_url}/api/{endpoint}", json=report_payload)
-                    body_candidate = rep_res.json() if rep_res.content else {}
-                    if rep_res.status_code in (200, 201) and body_candidate.get("Success", False):
-                        report_body = body_candidate
-                        report_ok = True
-                        break
-                    errs = "; ".join(str(e) for e in (body_candidate.get("Errors") or []))
-                    last_err = f"{endpoint}: {errs or body_candidate.get('InfoMessage') or f'HTTP {rep_res.status_code}'}"
-
-                if not report_ok:
+                rep_res = client.post(f"{eff_base_url}/api/GetReport{eff_product}", json=report_payload)
+                report_body = rep_res.json() if rep_res.content else {}
+                if report_body.get("TransactionID"):
+                    provider_transaction_ids.append(str(report_body["TransactionID"]))
+                if rep_res.status_code not in (200, 201) or not report_body.get("Success", False):
+                    errs = "; ".join(str(e) for e in (report_body.get("Errors") or []))
+                    last_err = errs or report_body.get("InfoMessage") or f"HTTP {rep_res.status_code}"
                     is_perm = "subscribe" in last_err.lower() or "permission" in last_err.lower() or "authorized" in last_err.lower()
                     return ("PERMISSION_REQUIRED" if is_perm else "FAILED"), {
-                        "error": f"CreditRegistry report pull failed ({last_err})",
-                        "action_required": "Confirm CreditRegistry product subscription (GetReport203 / GetReport201) and unit balance on Opticom's subscriber account." if is_perm else None,
+                        "error": f"CreditRegistry GetReport{eff_product} failed ({last_err})",
+                        "transaction_id": report_body.get("TransactionID"),
+                        "provider_transaction_ids": provider_transaction_ids,
+                        "action_required": f"Confirm the GetReport{eff_product} product subscription and available report units on Opticom's CreditRegistry account." if is_perm else None,
                         "retryable": True
                     }
 
-                return "OK", cls.normalize_report_response(
+                normalized_report = cls.normalize_report_response(
                     report_body,
                     clean_bvn,
                     subject_name=matched_name,
-                    registry_id=registry_id
+                    registry_id=registry_id,
+                    correlation_id=correlation_id,
+                    id_mode=("correlated" if eff_id_mode == "correlated" and correlation_id else "registryid")
                 )
+                normalized_report["find_summary_transaction_id"] = search_body.get("TransactionID")
+                normalized_report["provider_transaction_ids"] = provider_transaction_ids
+                result_report = normalized_report
+                return "OK", normalized_report
 
         except httpx.RequestError as exc:
             return "FAILED", {
@@ -610,9 +671,14 @@ class CreditRegistryAdapter:
             if session_code:
                 try:
                     with httpx.Client(timeout=8.0) as cleanup_client:
-                        cleanup_client.post(
+                        logout_res = cleanup_client.post(
                             f"{eff_base_url}/api/Logout",
                             json={"SessionCode": session_code}
                         )
+                        logout_body = logout_res.json() if logout_res.content else {}
+                        if logout_body.get("TransactionID"):
+                            provider_transaction_ids.append(str(logout_body["TransactionID"]))
+                        if result_report is not None:
+                            result_report["provider_transaction_ids"] = provider_transaction_ids
                 except Exception:
                     pass

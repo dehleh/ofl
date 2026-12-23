@@ -70,17 +70,16 @@ class Settings(BaseSettings):
     YOUVERIFY_WEBHOOK_SECRET: str = os.getenv("YOUVERIFY_WEBHOOK_SECRET", "tKQglemsJkFw4Ci6HoVMQstDsm13ZwfuYXNG")
     YOUVERIFY_BASE_URL: str = os.getenv("YOUVERIFY_BASE_URL", "https://api.youverify.co")
     # Credit Bureau Primary Provider: CreditRegistry Nigeria AutoCred v8
-    CREDITREGISTRY_API_URL: str = os.getenv("CREDITREGISTRY_API_URL", "https://api.creditregistry.com/nigeria/AutoCred/Live/v8")
-    CREDITREGISTRY_SUBSCRIBER_ID: str = os.getenv("CREDITREGISTRY_SUBSCRIBER_ID", "735897735897476291")
-    CREDITREGISTRY_EMAIL: str = os.getenv("CREDITREGISTRY_EMAIL", "digital@opticomfinance.com")
-    CREDITREGISTRY_PASSWORD: str = os.getenv("CREDITREGISTRY_PASSWORD", "")
-    # Core Banking: LOAN-DISC Loan Management System (LMS)
-    MOCK_LOANDISC_INTEGRATION: bool = os.getenv("MOCK_LOANDISC_INTEGRATION", "true").lower() == "true"
-    LOANDISC_API_KEY: str = os.getenv("LOANDISC_API_KEY", "")
-    LOANDISC_PUBLIC_KEY: str = os.getenv("LOANDISC_PUBLIC_KEY", "")
-    LOANDISC_BASE_URL: str = os.getenv("LOANDISC_BASE_URL", "https://api.loandisc.com/v1")
-    MOCK_NAV_INTEGRATION: bool = False  # Deprecated - Loandisc is sole core lending system
-
+    CREDITREGISTRY_API_URL: str = os.getenv("CRED_REG_URL", os.getenv("CREDITREGISTRY_API_URL", "https://api.creditregistry.com/nigeria/AutoCred/live/v8"))
+    CREDITREGISTRY_SUBSCRIBER_ID: str = os.getenv("CRED_REG_SUBID", os.getenv("CREDITREGISTRY_SUBSCRIBER_ID", ""))
+    CREDITREGISTRY_EMAIL: str = os.getenv("CRED_REG_EMAIL", os.getenv("CREDITREGISTRY_EMAIL", ""))
+    CREDITREGISTRY_PASSWORD: str = os.getenv("CRED_REG_PWD", os.getenv("CREDITREGISTRY_PASSWORD", ""))
+    CREDITREGISTRY_PRODUCT: int = int(os.getenv("CRED_REG_PRODUCT", "203"))
+    CREDITREGISTRY_ENQUIRY_REASON: str = os.getenv("CRED_REG_ENQUIRY_REASON", "PersonalLoan")
+    CREDITREGISTRY_HISTORY_MONTHS: int = int(os.getenv("CRED_REG_HISTORY_MONTHS", "84"))
+    CREDITREGISTRY_MIN_RELEVANCE: int = int(os.getenv("CRED_REG_MIN_RELEVANCE", "80"))
+    CREDITREGISTRY_MAX_RECORDS: int = int(os.getenv("CRED_REG_MAX_RECORDS", "10"))
+    CREDITREGISTRY_ID_MODE: str = os.getenv("CRED_REG_ID_MODE", "correlated")
     # Enterprise Security & Webhooks
     WEBHOOK_SECRET: str = os.getenv("WEBHOOK_SECRET", "OPTICOM_DEFAULT_WEBHOOK_SECRET_2026")
     JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "OFL-ENTERPRISE-CREDIT-SECRET-KEY-2026-X99")

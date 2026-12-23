@@ -37,7 +37,7 @@ const PERSONA_LABELS: Record<string, string> = {
   HEAD_OF_BD: 'Head of Business Development (Commercial Sanction)',
   BCC: 'Board Credit Committee (Board Sanction > ₦20m)',
   OPERATIONS: 'Credit Operations (Offer & Conditions)',
-  TREASURY: 'Treasury & Loan Operations (LOAN-DISC)',
+  TREASURY: 'Treasury Disbursement',
   BDO: 'Business Dev Officer (BDO Assisted)',
   AUDITOR: 'Compliance Auditor (Read-Only Audit)'
 };
@@ -219,7 +219,7 @@ export const Header: React.FC<HeaderProps> = ({
               <option value="HEAD_OF_BD">Head of Business Development (Commercial Sanction)</option>
               <option value="BCC">Board Credit Committee (Board Sanction &gt; ₦20m)</option>
               <option value="OPERATIONS">Credit Operations (Offer &amp; Conditions)</option>
-              <option value="TREASURY">Treasury &amp; Loan Operations (LOAN-DISC)</option>
+              <option value="TREASURY">Treasury Disbursement</option>
               <option value="BDO">Business Dev Officer (BDO Assisted)</option>
               <option value="AUDITOR">Compliance Auditor (Read-Only Audit)</option>
             </select>

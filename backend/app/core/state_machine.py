@@ -26,9 +26,8 @@ ALLOWED_TRANSITIONS: Dict[str, List[str]] = {
     CaseState.BCC_REVIEW.value: [CaseState.OFFER_PENDING.value, CaseState.MD_DECISION.value, CaseState.HRM_REVIEW.value, CaseState.REJECTED.value],
     CaseState.OFFER_PENDING.value: [CaseState.CONDITIONS_PENDING.value, CaseState.HRM_REVIEW.value, CaseState.REJECTED.value, CaseState.WITHDRAWN.value],
     CaseState.CONDITIONS_PENDING.value: [CaseState.READY_FOR_DISBURSEMENT.value, CaseState.OFFER_PENDING.value, CaseState.WITHDRAWN.value],
-    CaseState.READY_FOR_DISBURSEMENT.value: [CaseState.TREASURY_CONFIRMATION_PENDING.value, CaseState.CONDITIONS_PENDING.value],
-    CaseState.TREASURY_CONFIRMATION_PENDING.value: [CaseState.LOANDISC_SYNC_PENDING.value, CaseState.READY_FOR_DISBURSEMENT.value],
-    CaseState.LOANDISC_SYNC_PENDING.value: [CaseState.DISBURSED_MONITORING.value],
+    CaseState.READY_FOR_DISBURSEMENT.value: [CaseState.DISBURSED_MONITORING.value, CaseState.TREASURY_CONFIRMATION_PENDING.value, CaseState.CONDITIONS_PENDING.value],
+    CaseState.TREASURY_CONFIRMATION_PENDING.value: [CaseState.DISBURSED_MONITORING.value, CaseState.READY_FOR_DISBURSEMENT.value],
     CaseState.DISBURSED_MONITORING.value: [],
     CaseState.REJECTED.value: [],
     CaseState.WITHDRAWN.value: []
@@ -82,13 +81,13 @@ class TransitionService:
                 return False, f"Cannot transition to Ready for Disbursement: {unmet_mandatory_conditions} mandatory conditions precedent remain unsatisfied (FR-14)."
 
         if to_state == CaseState.DISBURSED_MONITORING.value:
-            # Check that disbursement has been confirmed in Treasury & LOAN-DISC
+            # Monitoring can start only after a human-confirmed disbursement is recorded.
             confirmed_disbursement = db.query(Disbursement).filter(
                 Disbursement.case_id == credit_case.id,
                 Disbursement.status.in_(["CONFIRMED", "RECONCILED"])
             ).first()
             if not confirmed_disbursement:
-                return False, "Cannot transition to Disbursed/Monitoring without confirmed Treasury LOAN-DISC booking record."
+                return False, "Cannot transition to Disbursed/Monitoring without a confirmed Treasury disbursement record."
 
         # Apply state transition
         credit_case.state = to_state

@@ -187,12 +187,16 @@ export const AdminConfigPortal: React.FC = () => {
     sandbox_mode: false,
     preferred_bureau: 'creditregistry',
     enquiry_reason: 'borrower_existing_credit',
-    creditregistry_base_url: 'https://api.creditregistry.com/nigeria/AutoCred/Live/v8',
-    creditregistry_subscriber_id: '735897735897476291',
-    creditregistry_email: 'digital@opticomfinance.com',
+    creditregistry_base_url: 'https://api.creditregistry.com/nigeria/AutoCred/live/v8',
+    creditregistry_subscriber_id: '',
+    creditregistry_email: '',
     creditregistry_password: '',
-    creditregistry_enquiry_reason: 'BusinessCredit',
-    creditregistry_history_months: 24,
+    creditregistry_product: 203,
+    creditregistry_enquiry_reason: 'PersonalLoan',
+    creditregistry_history_months: 84,
+    creditregistry_min_relevance: 80,
+    creditregistry_max_records: 10,
+    creditregistry_id_mode: 'correlated',
     min_acceptable_score: 600,
     max_delinquency_days_allowed: 30,
     auto_pull_guarantor: true,
@@ -234,12 +238,16 @@ export const AdminConfigPortal: React.FC = () => {
           provider: 'CREDIT_REGISTRY',
           sandbox_mode: false,
           preferred_bureau: 'creditregistry',
-          creditregistry_base_url: 'https://api.creditregistry.com/nigeria/AutoCred/Live/v8',
-          creditregistry_subscriber_id: '735897735897476291',
-          creditregistry_email: 'digital@opticomfinance.com',
+          creditregistry_base_url: 'https://api.creditregistry.com/nigeria/AutoCred/live/v8',
+          creditregistry_subscriber_id: '',
+          creditregistry_email: '',
           creditregistry_password: '',
-          creditregistry_enquiry_reason: 'BusinessCredit',
-          creditregistry_history_months: 24,
+          creditregistry_product: 203,
+          creditregistry_enquiry_reason: 'PersonalLoan',
+          creditregistry_history_months: 84,
+          creditregistry_min_relevance: 80,
+          creditregistry_max_records: 10,
+          creditregistry_id_mode: 'correlated',
           min_acceptable_score: 600,
           max_delinquency_days_allowed: 30,
           auto_pull_guarantor: true,
@@ -688,7 +696,7 @@ export const AdminConfigPortal: React.FC = () => {
                       <option value="MD">Managing Director (Final Sanction &le; ₦20m)</option>
                       <option value="BCC">BCC Chair / Member (Board Sanction &gt; ₦20m)</option>
                       <option value="OPERATIONS">Credit Operations (Offer &amp; CPs)</option>
-                      <option value="TREASURY">Treasury &amp; Loan Ops (LOAN-DISC)</option>
+                      <option value="TREASURY">Treasury Disbursement</option>
                       <option value="AUDITOR">Compliance Auditor (Read-Only Inspection)</option>
                       <option value="IT_OWNER">IT Integration Owner / DevOps</option>
                       <option value="ADMIN">System Administrator (Full Settings)</option>
@@ -1686,7 +1694,7 @@ export const AdminConfigPortal: React.FC = () => {
                   CreditRegistry Nigeria (AutoCred v8) &amp; Score Policy
                 </h2>
                 <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: 0 }}>
-                  Configure Opticom&apos;s primary CreditRegistry AutoCred v8 gateway, SMARTScore cut-offs (100–999), delinquency limits, and guarantor pulls.
+                  Configure the AutoCred v8 gateway, applicant matching, report depth, SMARTScore cut-offs, and delinquency limits.
                 </p>
               </div>
             </div>
@@ -1786,7 +1794,7 @@ export const AdminConfigPortal: React.FC = () => {
                 <div className="form-group">
                   <label className="form-label" style={{ fontWeight: 600 }}>Registered Agent Email</label>
                   <input
-                    type="email"
+                    type="text"
                     className="form-input"
                     style={{ fontFamily: 'var(--font-mono)' }}
                     value={bureauForm.creditregistry_email || ''}
@@ -1802,35 +1810,106 @@ export const AdminConfigPortal: React.FC = () => {
                     value={bureauForm.creditregistry_password || ''}
                     onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_password: e.target.value })}
                   />
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Required for live AutoCred v8 `/api/Login`</span>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Required for live AutoCred v8 `/api/Login`. Keep credentials in server-side configuration.</span>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Report Product ID</label>
+                  <input
+                    type="number"
+                    min={200}
+                    max={399}
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                    value={bureauForm.creditregistry_product ?? 203}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_product: parseInt(e.target.value || '203', 10) })}
+                  />
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Opticom&apos;s confirmed subscription is 203 (GetReport203).</span>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Report ID Mode</label>
+                  <select
+                    className="form-input"
+                    value={bureauForm.creditregistry_id_mode || 'correlated'}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_id_mode: e.target.value })}
+                  >
+                    <option value="correlated">CorrelationID (recommended)</option>
+                    <option value="registryid">RegistryID</option>
+                  </select>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>CorrelationID groups lender records for the same person.</span>
                 </div>
                 <div className="form-group">
                   <label className="form-label" style={{ fontWeight: 600 }}>AutoCred Enquiry Reason</label>
                   <select
                     className="form-input"
-                    value={bureauForm.creditregistry_enquiry_reason || 'BusinessCredit'}
+                    value={bureauForm.creditregistry_enquiry_reason || 'PersonalLoan'}
                     onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_enquiry_reason: e.target.value })}
                   >
                     <option value="BusinessCredit">BusinessCredit</option>
                     <option value="PersonalLoan">PersonalLoan</option>
                     <option value="KYCCheck">KYCCheck</option>
+                    <option value="CreditCardApplication">CreditCardApplication</option>
+                    <option value="CreditReportOrderByOwner">CreditReportOrderByOwner</option>
                     <option value="AutoLoanOrLease">AutoLoanOrLease</option>
+                    <option value="MortgageCredit">MortgageCredit</option>
+                    <option value="EmploymentApplication">EmploymentApplication</option>
                     <option value="EquipmentLoanOrLease">EquipmentLoanOrLease</option>
+                    <option value="ApplianceCredit">ApplianceCredit</option>
                     <option value="MicroLoan">MicroLoan</option>
+                    <option value="NanoLoan">NanoLoan</option>
                     <option value="OverdraftAccountApplication">OverdraftAccountApplication</option>
                     <option value="ExistingAccountMonitoring">ExistingAccountMonitoring</option>
+                    <option value="LineLimitReview">LineLimitReview</option>
+                    <option value="HirePurchase">HirePurchase</option>
+                    <option value="Insurance">Insurance</option>
+                    <option value="MarketingOffer">MarketingOffer</option>
+                    <option value="ApartmentRental">ApartmentRental</option>
+                    <option value="CommercialPropertyRental">CommercialPropertyRental</option>
+                    <option value="RegulatoryRequest">RegulatoryRequest</option>
+                    <option value="TelecomService">TelecomService</option>
+                    <option value="UtilityService">UtilityService</option>
+                    <option value="SalaryAdvance">SalaryAdvance</option>
+                    <option value="DebtConsolidation">DebtConsolidation</option>
+                    <option value="StudentLoan">StudentLoan</option>
+                    <option value="HomeEquityLoan">HomeEquityLoan</option>
+                    <option value="Dispute">Dispute</option>
+                    <option value="BankAccountApplication">BankAccountApplication</option>
+                    <option value="Search">Search</option>
                   </select>
                 </div>
                 <div className="form-group">
                   <label className="form-label" style={{ fontWeight: 600 }}>History Length (Months)</label>
                   <input
                     type="number"
-                    min={6}
+                    min={1}
                     max={120}
                     className="form-input"
                     style={{ fontFamily: 'var(--font-mono)' }}
-                    value={bureauForm.creditregistry_history_months ?? 24}
-                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_history_months: parseInt(e.target.value || '24', 10) })}
+                    value={bureauForm.creditregistry_history_months ?? 84}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_history_months: parseInt(e.target.value || '84', 10) })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Minimum Match Relevance</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                    value={bureauForm.creditregistry_min_relevance ?? 80}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_min_relevance: parseInt(e.target.value || '80', 10)})}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" style={{ fontWeight: 600 }}>Maximum Matches</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    className="form-input"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                    value={bureauForm.creditregistry_max_records ?? 10}
+                    onChange={(e) => setBureauForm({ ...bureauForm, creditregistry_max_records: parseInt(e.target.value || '10', 10)})}
                   />
                 </div>
               </div>

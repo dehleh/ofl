@@ -126,7 +126,7 @@ export const StaffGateModal: React.FC<StaffGateModalProps> = ({
               <option value="HRM">Head of Risk Management (Risk Review &amp; Concurrence)</option>
               <option value="HEAD_OF_BD">Head of Business Development (Commercial Sanction)</option>
               <option value="BCC">Board Credit Committee (Board Sanction &gt; ₦20M)</option>
-              <option value="TREASURY">Treasury &amp; Loan Operations (LOAN-DISC / NAV)</option>
+              <option value="TREASURY">Treasury Disbursement</option>
             </select>
           </div>
 

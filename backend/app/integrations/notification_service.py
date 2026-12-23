@@ -406,7 +406,7 @@ class NotificationService:
 
         cls.create_in_app_notification(
             title=f"Facility Capital Disbursed: {case_number}",
-            message=f"Disbursement of ₦{amount:,.2f} confirmed via RTGS (LOAN-DISC Ref: {nav_reference}).",
+            message=f"Disbursement of ₦{amount:,.2f} confirmed via RTGS (Reference: {nav_reference}).",
             notification_type="SUCCESS",
             category="DISBURSED",
             case_number=case_number,
@@ -512,7 +512,7 @@ class NotificationService:
         <h3>Opticom Finance Limited - Disbursement Notification</h3>
         <p>Credit Case <strong>{case_number}</strong> for <strong>{obligor_name}</strong> has received final sanction from <strong>{final_approver} ({approver_role})</strong>.</p>
         <p><strong>Approved Facility Quantum:</strong> ₦{amount:,.2f}</p>
-        <p>The formal offer letter is being dispatched to the obligor. Finance and Treasury are now in the know for conditions precedent verification and LOAN-DISC payment initiation.</p>
+        <p>The formal offer letter is being dispatched to the obligor. Finance and Treasury are now in the know for conditions precedent verification and manual payment initiation.</p>
         """
         cls.send_email(
             to_email="disbursement@opticomfinance.com", 

@@ -341,7 +341,6 @@ def track_application_status(
         CaseState.CONDITIONS_PENDING.value: "Offer Accepted - Conditions Precedent Pending",
         CaseState.READY_FOR_DISBURSEMENT.value: "Disbursement Scheduled",
         CaseState.TREASURY_CONFIRMATION_PENDING.value: "Treasury Confirmation Pending",
-        CaseState.LOANDISC_SYNC_PENDING.value: "Core Banking Account Provisioning",
         CaseState.DISBURSED_MONITORING.value: "Facility Disbursed",
         CaseState.REJECTED.value: "Application Declined",
         CaseState.WITHDRAWN.value: "Application Withdrawn"

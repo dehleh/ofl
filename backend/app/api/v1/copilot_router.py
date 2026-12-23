@@ -41,7 +41,7 @@ OPTICOM COMMERCIAL CREDIT POLICY RULES:
   * Maximum Leverage (Total Debt / Equity): 3.00x
   * Minimum Current Ratio: 1.10x
   * Minimum Forced Sale Value (FSV) Collateral Coverage: 1.20x (120% of requested quantum)
-- Core Banking & LMS: LOAN-DISC is the sole Loan Management System for loan booking and automated disbursement execution.
+- Treasury manually confirms completed disbursement in OFL; confirmation activates post-disbursement monitoring.
 - Head Office: 10th Floor, UAC House, 1-5 Odunlami St, Lagos Island, Lagos 101001, Nigeria.
 """
 
@@ -91,7 +91,7 @@ def generate_offline_copilot_response(
             f"**Underwriting Recommendations for {persona}**:\n"
             f"* **Cashflow Capacity**: Verify 6-month historical bank turnover against debt service installment.\n"
             f"* **Security Perfection**: Ensure Deed of Legal Mortgage and personal guarantee of principal promoter are executed prior to disbursement.\n"
-            f"* **Core Booking**: Upon final sanction by MD, Treasury executes 1-click booking directly into LOAN-DISC."
+            f"* **Disbursement**: After Treasury manually confirms payment in OFL, the platform activates portfolio monitoring."
         )
 
     return (

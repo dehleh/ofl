@@ -27,7 +27,6 @@ class CaseState(str, enum.Enum):
     CONDITIONS_PENDING = "Conditions Pending"
     READY_FOR_DISBURSEMENT = "Ready for Disbursement"
     TREASURY_CONFIRMATION_PENDING = "Treasury Confirmation Pending"
-    LOANDISC_SYNC_PENDING = "LOAN-DISC Sync Pending"
     DISBURSED_MONITORING = "Disbursed/Monitoring"
     REJECTED = "Rejected"
     WITHDRAWN = "Withdrawn"
@@ -288,7 +287,7 @@ class IntegrationEvent(Base):
     __tablename__ = "integration_events"
     
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    external_system = Column(String(50), nullable=False)  # BESTO, YOUVERIFY, NAV, LOANDISC, AZURE_AI
+    external_system = Column(String(50), nullable=False)  # BESTO, YOUVERIFY, AZURE_AI
     idempotency_key = Column(String(150), unique=True, nullable=False, index=True)
     payload_hash = Column(String(64), nullable=False)
     attempt_count = Column(Integer, default=1)

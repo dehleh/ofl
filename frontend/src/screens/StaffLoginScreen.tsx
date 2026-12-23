@@ -228,7 +228,7 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({ onLoginSucce
       department: 'Treasury Operations',
       badge: 'TREASURY',
       badgeClass: 'pill-cyan',
-      authority: 'LOAN-DISC Booking & Funding Execution',
+      authority: 'Manual Disbursement Confirmation & Monitoring Activation',
       email: 'ibrahim.musa@opticomfinance.com'
     },
     {
