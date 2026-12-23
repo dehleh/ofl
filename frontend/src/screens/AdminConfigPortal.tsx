@@ -9,7 +9,8 @@ import {
   updateStaffUser,
   deactivateStaffUser,
   fetchFeeCatalog,
-  updateFeeCatalog
+  updateFeeCatalog,
+  testCreditRegistryConnection
 } from '../services/api';
 import {
   Users,
@@ -206,6 +207,8 @@ export const AdminConfigPortal: React.FC = () => {
     direct_crc_secret_key: ''
   });
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [testingCreditRegistry, setTestingCreditRegistry] = useState(false);
+  const [creditRegistryTestResult, setCreditRegistryTestResult] = useState<any | null>(null);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
     setToastMessage({ text, type });
@@ -325,6 +328,22 @@ export const AdminConfigPortal: React.FC = () => {
       showToast(err.detail || `Failed to update ${key}.`, 'error');
     } finally {
       setSavingKey(null);
+    }
+  };
+
+  const handleTestCreditRegistry = async () => {
+    setTestingCreditRegistry(true);
+    setCreditRegistryTestResult(null);
+    try {
+      const result = await testCreditRegistryConnection();
+      setCreditRegistryTestResult(result);
+      showToast(result.message || 'CreditRegistry connection test completed.', result.success ? 'success' : 'error');
+    } catch (err: any) {
+      const result = { success: false, status: 'REQUEST_FAILED', message: err.detail || err.message || 'Connection test request failed.' };
+      setCreditRegistryTestResult(result);
+      showToast(result.message, 'error');
+    } finally {
+      setTestingCreditRegistry(false);
     }
   };
 
@@ -1968,7 +1987,25 @@ export const AdminConfigPortal: React.FC = () => {
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.75rem', borderTop: '1px solid var(--border-subtle)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-subtle)', flexWrap: 'wrap' }}>
+              <div style={{ fontSize: '0.78rem', color: creditRegistryTestResult?.success ? '#047857' : 'var(--text-secondary)' }} aria-live="polite">
+                {!creditRegistryTestResult && 'Tests saved credentials only; no applicant BVN is submitted.'}
+                {creditRegistryTestResult && (
+                  <>
+                    <strong>{creditRegistryTestResult.status}</strong>: {creditRegistryTestResult.message}
+                    {creditRegistryTestResult.transaction_id && ` Transaction ID: ${creditRegistryTestResult.transaction_id}`}
+                  </>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-secondary"
+                  onClick={handleTestCreditRegistry}
+                  disabled={testingCreditRegistry || savingKey === 'CREDIT_BUREAU_CONFIG'}
+                  title="Uses the saved CreditRegistry credentials and does not submit an applicant lookup."
+                >
+                  {testingCreditRegistry ? 'Testing CreditRegistry Login...' : 'Test CreditRegistry Connection'}
+                </button>
               <button
                 className="btn btn-primary"
                 onClick={() => handleSaveConfig('CREDIT_BUREAU_CONFIG', bureauForm)}
@@ -1976,6 +2013,7 @@ export const AdminConfigPortal: React.FC = () => {
               >
                 {savingKey === 'CREDIT_BUREAU_CONFIG' ? 'Saving Bureau Policy...' : 'Save Credit Bureau Settings'}
               </button>
+              </div>
             </div>
           </div>
 

@@ -454,6 +454,16 @@ export async function updateAdminConfig(key: string, value: Record<string, any>)
   return json;
 }
 
+export async function testCreditRegistryConnection() {
+  const res = await fetch(`${API_BASE}/admin/credit-registry/test-connection`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' })
+  });
+  const json = await res.json();
+  if (!res.ok) throw json;
+  return json;
+}
+
 export async function sendTestEmail(recipient: string, configOverride?: Record<string, any>) {
   const res = await fetch(`${API_BASE}/admin/test-email`, {
     method: 'POST',

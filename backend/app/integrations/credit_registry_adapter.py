@@ -17,6 +17,7 @@ import httpx
 
 from ..config import settings
 from ..database import generate_uuid, utc_now
+from ..core.config_manager import ConfigManager
 from .secret_manager_service import GCPSecretManagerService
 
 logger = logging.getLogger("ofl.credit_registry")
@@ -101,6 +102,85 @@ class CreditRegistryAdapter:
         "HomeEquityLoan",
         "Search",
     }
+
+    @classmethod
+    def test_connection(cls, db) -> Dict[str, Any]:
+        """Validate saved AutoCred credentials with Login/Logout only; never submit a BVN."""
+        config = ConfigManager.get_config_value(db, "CREDIT_BUREAU_CONFIG") or {}
+        base_url = normalize_creditregistry_base_url(
+            config.get("creditregistry_base_url") or settings.CREDITREGISTRY_API_URL
+        )
+        subscriber_id = (
+            GCPSecretManagerService.get_secret("CRED_REG_SUBID", settings.CREDITREGISTRY_SUBSCRIBER_ID)
+            or config.get("creditregistry_subscriber_id")
+            or settings.CREDITREGISTRY_SUBSCRIBER_ID
+            or ""
+        ).strip()
+        email = (
+            GCPSecretManagerService.get_secret("CRED_REG_EMAIL", settings.CREDITREGISTRY_EMAIL)
+            or config.get("creditregistry_email")
+            or settings.CREDITREGISTRY_EMAIL
+            or ""
+        ).strip()
+        password = (
+            GCPSecretManagerService.get_secret("CRED_REG_PWD", settings.CREDITREGISTRY_PASSWORD)
+            or config.get("creditregistry_password")
+            or settings.CREDITREGISTRY_PASSWORD
+            or ""
+        ).strip()
+
+        if not subscriber_id or not email or not password:
+            return {
+                "success": False,
+                "status": "NOT_CONFIGURED",
+                "message": "CreditRegistry subscriber ID, agent email, and password must be saved before testing.",
+            }
+
+        session_code = None
+        transaction_id = None
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                response = client.post(
+                    f"{base_url}/api/Login",
+                    json={"EmailAddress": email, "SubscriberID": subscriber_id, "Password": password},
+                )
+                body = response.json() if response.content else {}
+                transaction_id = body.get("TransactionID")
+                session_code = body.get("SessionCode") if body.get("Success") else None
+                if response.status_code in (200, 201) and body.get("Success") and session_code:
+                    return {
+                        "success": True,
+                        "status": "CONNECTED",
+                        "message": "CreditRegistry login succeeded. No applicant lookup was made.",
+                        "transaction_id": transaction_id,
+                    }
+
+                provider_message = " ".join(str(item) for item in (body.get("Errors") or []))
+                provider_message = f"{provider_message} {body.get('InfoMessage') or ''} {body.get('Message') or ''}".lower()
+                if any(word in provider_message for word in ("password", "credential", "subscriber", "email", "unauthorized")):
+                    message = "CreditRegistry rejected the login. Check the saved subscriber ID, agent email, and password."
+                else:
+                    message = f"CreditRegistry login failed with HTTP {response.status_code}."
+                return {
+                    "success": False,
+                    "status": "LOGIN_FAILED",
+                    "message": f"CreditRegistry login failed: {message}",
+                    "transaction_id": transaction_id,
+                    "status_code": response.status_code,
+                }
+        except (httpx.RequestError, ValueError) as exc:
+            return {
+                "success": False,
+                "status": "CONNECTION_FAILED",
+                "message": f"CreditRegistry connection test could not complete: {type(exc).__name__}.",
+            }
+        finally:
+            if session_code:
+                try:
+                    with httpx.Client(timeout=8.0) as client:
+                        client.post(f"{base_url}/api/Logout", json={"SessionCode": session_code})
+                except httpx.RequestError:
+                    logger.warning("CreditRegistry logout failed after connection test.")
 
     @staticmethod
     def score_band(score: Optional[int]) -> str:

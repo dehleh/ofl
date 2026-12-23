@@ -311,3 +311,45 @@ def test_credit_registry_delinquency_flagging_in_sandbox(db_session: Session):
             assert "UNDISCLOSED_BUREAU_DEBT" in flag_codes
     finally:
         _cleanup_case(db_session, case.id, app_rec.id, cust.id)
+
+
+def test_credit_registry_connection_check_logs_in_and_out_without_bvn(db_session: Session):
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        content = b"{}"
+
+        def __init__(self, payload):
+            self.payload = payload
+            self.content = b"{}"
+
+        def json(self):
+            return self.payload
+
+    def fake_post(url, json):
+        calls.append((url, json))
+        if url.endswith("/api/Login"):
+            return FakeResponse({"Success": True, "SessionCode": "session-secret", "TransactionID": "CR-TX-1"})
+        if url.endswith("/api/Logout"):
+            return FakeResponse({"Success": True})
+        raise AssertionError(f"Unexpected CreditRegistry endpoint: {url}")
+
+    config = {
+        "creditregistry_base_url": "https://api.creditregistry.com/nigeria/AutoCred/live/v8",
+        "creditregistry_subscriber_id": "test-subscriber",
+        "creditregistry_email": "bureau-test@example.invalid",
+        "creditregistry_password": "test-password",
+    }
+    with patch("app.core.config_manager.ConfigManager.get_config_value", return_value=config), \
+         patch("app.integrations.credit_registry_adapter.GCPSecretManagerService.get_secret", side_effect=lambda _name, default: default), \
+         patch("app.integrations.credit_registry_adapter.httpx.Client") as mock_client_cls:
+        mock_client_cls.return_value.__enter__.return_value.post.side_effect = fake_post
+        result = CreditRegistryAdapter.test_connection(db_session)
+
+    assert result["success"] is True
+    assert result["status"] == "CONNECTED"
+    assert result["transaction_id"] == "CR-TX-1"
+    assert "session-secret" not in str(result)
+    assert [url.rsplit("/", 1)[-1] for url, _ in calls] == ["Login", "Logout"]
+    assert "CustomerQuery" not in calls[0][1]

@@ -22,6 +22,7 @@ from ...core.security import (
 )
 from ...core.cloud_logger import GoogleCloudLoggingService
 from ...integrations.notification_service import NotificationService
+from ...integrations.credit_registry_adapter import CreditRegistryAdapter
 
 router = APIRouter(prefix="/admin", tags=["Opticom Administration"])
 
@@ -98,6 +99,17 @@ def update_system_configuration(
         "message": f"Configuration for {key} successfully updated.",
         "config": updated
     }
+
+
+@router.post("/credit-registry/test-connection")
+def test_credit_registry_connection(
+    db: Session = Depends(get_db),
+    current_user: TokenPayload = Depends(get_current_user)
+):
+    """Check saved CreditRegistry credentials with login/logout only; no BVN is submitted."""
+    if current_user.role not in {"ADMIN", "IT_OWNER"} and "*" not in current_user.permissions:
+        raise HTTPException(status_code=403, detail="Only administrators can test the CreditRegistry connection.")
+    return CreditRegistryAdapter.test_connection(db)
 
 @router.get("/pricing-policy")
 def get_admin_pricing_policy(
